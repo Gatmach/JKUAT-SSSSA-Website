@@ -7,6 +7,20 @@ from django.test import TestCase
 from .admin import CustomGroupAdmin, CustomUserAdmin
 from .models import User
 
+from django.contrib.auth.tokens import default_token_generator
+from django.test import override_settings
+from django.urls import reverse
+from django.utils.encoding import force_bytes
+from django.utils.http import urlsafe_base64_encode
+
+from rest_framework.test import APIClient
+
+from django.core import mail
+from django.core.cache import cache
+from django.core.exceptions import ValidationError
+
+from memberships.models import MembershipApplication
+
 class UserManagerTests(TestCase):
 
     def test_create_user(self):
@@ -44,6 +58,20 @@ class UserManagerTests(TestCase):
         )
 
         self.assertEqual(user.email, "student@example.com")
+        self.assertFalse(user.is_staff)
+        self.assertFalse(user.is_superuser)
+
+    def test_email_uniqueness_is_case_insensitive(self):
+        User.objects.create_user(
+            email="student@example.com",
+            password="StrongPassword123!",
+        )
+
+        with self.assertRaises(ValidationError):
+            User.objects.create_user(
+                email="STUDENT@EXAMPLE.COM",
+                password="AnotherPassword123!",
+            )
 
     def test_create_user_rejects_invalid_email(self):
         from django.core.exceptions import ValidationError
@@ -156,3 +184,180 @@ class CustomGroupAdminPermissionTests(TestCase):
         self.assertTrue(
             self.group_admin.has_delete_permission(request)
         )
+
+class AccountActivationTests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.user = User.objects.create_user(
+            email="activation@example.com",
+            password=None,
+            first_name="Test",
+            last_name="Student",
+            is_active=False,
+        )
+
+        self.uid = urlsafe_base64_encode(
+            force_bytes(self.user.pk)
+        )
+        self.token = default_token_generator.make_token(self.user)
+
+        self.url = reverse("account-activate")
+
+        self.valid_password = "Cedar!River#Moon2026"
+
+    def activate(self, token=None, **extra_data):
+        data = {
+            "uid": self.uid,
+            "token": token or self.token,
+            "password": self.valid_password,
+            "confirm_password": self.valid_password,
+        }
+        data.update(extra_data)
+
+        return self.client.post(self.url, data, format="json")
+
+    def test_account_can_be_activated(self):
+        response = self.activate()
+
+        self.assertEqual(response.status_code, 200)
+
+        self.user.refresh_from_db()
+
+        self.assertTrue(self.user.is_active)
+        self.assertTrue(
+            self.user.check_password(self.valid_password)
+        )
+
+    def test_invalid_token_is_rejected(self):
+        response = self.activate(token="invalid-token")
+
+        self.assertEqual(response.status_code, 400)
+
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+    def test_expired_token_is_rejected(self):
+        with override_settings(PASSWORD_RESET_TIMEOUT=-1):
+            response = self.activate()
+
+        self.assertEqual(response.status_code, 400)
+
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+    def test_password_mismatch_is_rejected(self):
+        response = self.activate(
+            confirm_password="DifferentPassword123!"
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
+    def test_activation_token_cannot_be_reused(self):
+        first_response = self.activate()
+        second_response = self.activate()
+
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 400)
+
+    def test_already_active_account_cannot_be_activated_again(self):
+        self.user.is_active = True
+        self.user.save(update_fields=["is_active"])
+
+        response = self.activate()
+
+        self.assertEqual(response.status_code, 400)
+
+
+class ResendActivationEmailTests(TestCase):
+
+    def setUp(self):
+        cache.clear()
+        self.client = APIClient()
+        self.url = reverse("account-resend-activation")
+        self.email = "resend@example.com"
+
+        self.user = User.objects.create_user(
+            email=self.email,
+            password=None,
+            first_name="Test",
+            last_name="Student",
+            is_active=False,
+        )
+
+        self.application = MembershipApplication.objects.create(
+            first_name="Test",
+            last_name="Student",
+            email=self.email,
+            nationality=MembershipApplication.Nationality.SOUTH_SUDANESE,
+            institution=MembershipApplication.Institution.JKUAT,
+            applicant_category=(
+                MembershipApplication.ApplicantCategory.CONTINUING_STUDENT
+            ),
+            registration_number="SC/2024/100",
+            course="Computer Science",
+            expected_graduation_year=2028,
+            status=MembershipApplication.Status.APPROVED,
+            user=self.user,
+        )
+
+    def resend(self, email=None):
+        return self.client.post(
+            self.url,
+            {"email": email or self.email},
+            format="json",
+        )
+
+    def test_eligible_inactive_account_receives_activation_email(self):
+        response = self.resend()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, [self.email])
+        self.assertEqual(
+            mail.outbox[0].subject,
+            "Activate your JKUAT-SSSSA account",
+        )
+
+    def test_unknown_email_receives_generic_response(self):
+        response = self.resend("unknown@example.com")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["detail"],
+            "If an eligible inactive account exists for that email, "
+            "an activation link will be sent.",
+        )
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_active_account_does_not_receive_email(self):
+        self.user.is_active = True
+        self.user.save(update_fields=["is_active"])
+
+        response = self.resend()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_account_without_approved_application_receives_no_email(self):
+        self.application.status = MembershipApplication.Status.REJECTED
+        self.application.save(update_fields=["status"])
+
+        response = self.resend()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_email_throttle_limits_repeated_requests(self):
+        for _ in range(3):
+            response = self.resend()
+            self.assertEqual(response.status_code, 200)
+
+        response = self.resend()
+
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(len(mail.outbox), 3)

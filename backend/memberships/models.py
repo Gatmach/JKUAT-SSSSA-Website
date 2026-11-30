@@ -80,6 +80,13 @@ class MembershipApplication(BaseModel, AuditModel):
         blank=True,
         related_name="resubmissions",
     )
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="membership_application",
+    )
 
     class Meta:
         ordering = ["-submitted_at"]
@@ -119,7 +126,7 @@ class MembershipApplication(BaseModel, AuditModel):
             })
 
         if (
-            self.applicant_category == self.ApplicantCategory.ALMUNUS
+            self.applicant_category == self.ApplicantCategory.ALUMNUS
             and not self.actual_graduation_year
         ):
             raise ValidationError({
@@ -182,7 +189,7 @@ class ApplicationReview(BaseModel):
         choices=Decision.choices,
     )
 
-    reason = models.TextField()
+    reason = models.TextField(blank=True)
 
     class Meta:
         ordering = ["-created_at"]
@@ -326,9 +333,13 @@ class Membership(BaseModel, AuditModel):
     def __str__(self):
         return f"{self.first_name} {self.last_name} - {self.registration_number}"
 
-
 class MembershipStatusHistory(BaseModel):
     """Permanent record of membership status transitions."""
+
+    class ChangeSource(models.TextChoices):
+        USER = "USER", "User"
+        EXECUTIVE_COMMITTEE = "EXECUTIVE_COMMITTEE", "Executive Committee"
+        SYSTEM = "SYSTEM", "System"
 
     membership = models.ForeignKey(
         Membership,
@@ -350,9 +361,17 @@ class MembershipStatusHistory(BaseModel):
 
     reason = models.TextField()
 
+    change_source = models.CharField(
+        max_length=25,
+        choices=ChangeSource.choices,
+        default=ChangeSource.USER,
+    )
+
     changed_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
-        on_delete=models.PROTECT,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
         related_name="membership_status_changes",
     )
 
@@ -364,11 +383,35 @@ class MembershipStatusHistory(BaseModel):
             models.Index(fields=["membership", "effective_at"]),
             models.Index(fields=["new_status", "effective_at"]),
         ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    Q(change_source="SYSTEM", changed_by__isnull=True)
+                    | (
+                        ~Q(change_source="SYSTEM")
+                        & Q(changed_by__isnull=False)
+                    )
+                ),
+                name="valid_membership_history_actor",
+            ),
+        ]
+
+    def clean(self):
+        super().clean()
+
+        if self.change_source == self.ChangeSource.SYSTEM:
+            if self.changed_by_id is not None:
+                raise ValidationError({
+                    "changed_by": "System changes must not have a human actor."
+                })
+        elif self.changed_by_id is None:
+            raise ValidationError({
+                "changed_by": "A human actor is required for this change source."
+            })
 
     def __str__(self):
         return f"{self.membership} - {self.new_status}"
-
-
+        
 class MembershipReinstatement(BaseModel):
     """Records an exceptional Executive Committee reinstatement decision."""
 
