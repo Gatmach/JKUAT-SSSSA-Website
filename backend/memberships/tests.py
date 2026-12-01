@@ -9,8 +9,10 @@ from django.contrib.auth.models import Group
 
 from .services import (
     review_application,
+    create_membership,
     transition_membership,
     record_membership_reinstatement,
+    expire_membership_suspensions,
 )
 from django.core import mail
 
@@ -25,6 +27,12 @@ from .models import (
 
 
 class MembershipTestDataMixin:
+    def create_administrator(self, email="admin@example.com"):
+        user = self.create_user(email)
+        administrator_group = Group.objects.get(name="Administrator")
+        user.groups.add(administrator_group)
+        return user
+
     def create_user(self, email="student@example.com"):
         return User.objects.create_user(
             email=email,
@@ -389,7 +397,8 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
 
     def test_active_membership_can_be_suspended_with_history(self):
         membership = self.create_membership()
-        actor = self.create_user("admin@example.com")
+        actor = self.create_administrator("admin@example.com")
+
         end_date = timezone.now() + timedelta(days=30)
 
         result = transition_membership(
@@ -411,7 +420,7 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
 
     def test_suspension_can_be_indefinite(self):
         membership = self.create_membership()
-        actor = self.create_user("admin@example.com")
+        actor = self.create_administrator("admin@example.com")
 
         result = transition_membership(
             membership_id=membership.pk,
@@ -425,7 +434,7 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
 
     def test_revoked_membership_cannot_be_restored_ordinarily(self):
         membership = self.create_membership(status=Membership.Status.REVOKED)
-        actor = self.create_user("admin@example.com")
+        actor = self.create_administrator("admin@example.com")
 
         with self.assertRaises(ValidationError):
             transition_membership(
@@ -440,7 +449,7 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
 
     def test_approved_reinstatement_requires_committee_member(self):
         membership = self.create_membership(status=Membership.Status.REVOKED)
-        recorder = self.create_user("recorder@example.com")
+        recorder = self.create_administrator("recorder@example.com")
 
         with self.assertRaises(ValidationError):
             record_membership_reinstatement(
@@ -456,7 +465,7 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
 
     def test_approved_reinstatement_restores_revoked_membership(self):
         membership = self.create_membership(status=Membership.Status.REVOKED)
-        recorder = self.create_user("recorder@example.com")
+        recorder = self.create_administrator("recorder@example.com")
         committee = Group.objects.get(name="Executive Committee")
         recorder.groups.add(committee)
 
@@ -496,6 +505,77 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
         self.assertEqual(membership.status, Membership.Status.REVOKED)
         self.assertFalse(membership.status_history.exists())
 
+    def test_expired_suspension_is_restored_with_system_history(self):
+        membership = self.create_membership(
+            status=Membership.Status.SUSPENDED,
+            suspension_ends_at=timezone.now() - timedelta(minutes=1),
+        )
+
+        restored_count = expire_membership_suspensions()
+
+        membership.refresh_from_db()
+        history = membership.status_history.get()
+
+        self.assertEqual(restored_count, 1)
+        self.assertEqual(membership.status, Membership.Status.ACTIVE)
+        self.assertIsNone(membership.suspension_ends_at)
+        self.assertEqual(history.previous_status, Membership.Status.SUSPENDED)
+        self.assertEqual(history.new_status, Membership.Status.ACTIVE)
+        self.assertEqual(
+            history.change_source,
+            MembershipStatusHistory.ChangeSource.SYSTEM,
+        )
+        self.assertIsNone(history.changed_by)
+        self.assertEqual(
+            history.reason,
+            "Time-limited suspension expired automatically.",
+        )
+
+    def test_future_suspension_is_not_restored(self):
+        membership = self.create_membership(
+            status=Membership.Status.SUSPENDED,
+            suspension_ends_at=timezone.now() + timedelta(days=7),
+        )
+
+        restored_count = expire_membership_suspensions()
+
+        membership.refresh_from_db()
+
+        self.assertEqual(restored_count, 0)
+        self.assertEqual(membership.status, Membership.Status.SUSPENDED)
+        self.assertEqual(membership.status_history.count(), 0)
+
+    def test_indefinite_suspension_is_not_restored(self):
+        membership = self.create_membership(
+            status=Membership.Status.SUSPENDED,
+            suspension_ends_at=None,
+        )
+
+        restored_count = expire_membership_suspensions()
+
+        membership.refresh_from_db()
+
+        self.assertEqual(restored_count, 0)
+        self.assertEqual(membership.status, Membership.Status.SUSPENDED)
+        self.assertIsNone(membership.suspension_ends_at)
+        self.assertEqual(membership.status_history.count(), 0)
+
+    def test_expired_suspension_is_restored_only_once(self):
+        membership = self.create_membership(
+            status=Membership.Status.SUSPENDED,
+            suspension_ends_at=timezone.now() - timedelta(days=1),
+        )
+
+        first_run = expire_membership_suspensions()
+        second_run = expire_membership_suspensions()
+
+        membership.refresh_from_db()
+
+        self.assertEqual(first_run, 1)
+        self.assertEqual(second_run, 0)
+        self.assertEqual(membership.status, Membership.Status.ACTIVE)
+        self.assertEqual(membership.status_history.count(), 1)
+
 class ApplicationReviewServiceTests(TestCase):
     def setUp(self):
         User = get_user_model()
@@ -503,6 +583,10 @@ class ApplicationReviewServiceTests(TestCase):
         self.reviewer = User.objects.create_user(
             email="reviewer@example.com",
             password="TestPassword123!",
+        )
+
+        self.reviewer.groups.add(
+            Group.objects.get(name="Administrator")
         )
 
         self.application = MembershipApplication.objects.create(
@@ -694,3 +778,181 @@ class ApplicationReviewServiceTests(TestCase):
 
         self.assertEqual(len(callbacks), 0)
         self.assertEqual(len(mail.outbox), 0)
+
+
+class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
+    def setUp(self):
+        self.administrator_group = Group.objects.get(name="Administrator")
+        self.committee_group = Group.objects.get(name="Executive Committee")
+
+        self.ordinary_user = self.create_user("ordinary@example.com")
+        self.committee_member = self.create_user("committee@example.com")
+        self.committee_member.groups.add(self.committee_group)
+
+        self.application = self.create_application(
+            email="member@example.com"
+        )
+        self.member = self.create_user("member@example.com")
+
+        self.application.user = self.member
+        self.application.status = MembershipApplication.Status.APPROVED
+        self.application.save(update_fields=["user", "status"])
+
+        self.membership = self.create_membership(
+            user=self.create_user("existing-member@example.com")
+        )
+
+    def test_ordinary_user_cannot_review_application(self):
+        with self.assertRaises(ValidationError):
+            review_application(
+                application_id=self.application.pk,
+                reviewer=self.ordinary_user,
+                decision=ApplicationReview.Decision.REJECTED,
+                reason="Test rejection.",
+            )
+
+        self.application.refresh_from_db()
+        self.assertEqual(
+            self.application.status,
+            MembershipApplication.Status.APPROVED,
+        )
+        self.assertFalse(self.application.reviews.exists())
+
+    def test_committee_member_cannot_review_application(self):
+        with self.assertRaises(ValidationError):
+            review_application(
+                application_id=self.application.pk,
+                reviewer=self.committee_member,
+                decision=ApplicationReview.Decision.REJECTED,
+                reason="Test rejection.",
+            )
+
+        self.assertFalse(self.application.reviews.exists())
+
+    def test_ordinary_user_cannot_create_membership(self):
+        with self.assertRaises(ValidationError):
+            create_membership(
+                application_id=self.application.pk,
+                user=self.member,
+                initial_status=Membership.Status.ACTIVE,
+                created_by=self.ordinary_user,
+                reason="Test membership creation.",
+            )
+
+        self.assertFalse(
+            Membership.objects.filter(user=self.member).exists()
+        )
+
+    def test_committee_member_cannot_create_membership(self):
+        with self.assertRaises(ValidationError):
+            create_membership(
+                application_id=self.application.pk,
+                user=self.member,
+                initial_status=Membership.Status.ACTIVE,
+                created_by=self.committee_member,
+                reason="Test membership creation.",
+            )
+
+        self.assertFalse(
+            Membership.objects.filter(user=self.member).exists()
+        )
+
+    def test_ordinary_user_cannot_change_membership_status(self):
+        with self.assertRaises(ValidationError):
+            transition_membership(
+                membership_id=self.membership.pk,
+                new_status=Membership.Status.SUSPENDED,
+                changed_by=self.ordinary_user,
+                reason="Unauthorized suspension attempt.",
+            )
+
+        self.membership.refresh_from_db()
+        self.assertEqual(self.membership.status, Membership.Status.ACTIVE)
+        self.assertFalse(self.membership.status_history.exists())
+
+    def test_committee_member_cannot_change_ordinary_membership_status(self):
+        with self.assertRaises(ValidationError):
+            transition_membership(
+                membership_id=self.membership.pk,
+                new_status=Membership.Status.SUSPENDED,
+                changed_by=self.committee_member,
+                reason="Unauthorized suspension attempt.",
+            )
+
+        self.membership.refresh_from_db()
+        self.assertEqual(self.membership.status, Membership.Status.ACTIVE)
+        self.assertFalse(self.membership.status_history.exists())
+
+    def test_superuser_can_create_and_change_membership(self):
+        superuser = User.objects.create_superuser(
+            email="superuser@example.com",
+            password="StrongPassword123!",
+        )
+
+        membership = create_membership(
+            application_id=self.application.pk,
+            user=self.member,
+            initial_status=Membership.Status.ACTIVE,
+            created_by=superuser,
+            reason="Initial membership creation.",
+        )
+
+        result = transition_membership(
+            membership_id=membership.pk,
+            new_status=Membership.Status.SUSPENDED,
+            changed_by=superuser,
+            reason="Authorized suspension.",
+        )
+
+        self.assertEqual(result.status, Membership.Status.SUSPENDED)
+
+    def test_superuser_can_review_application(self):
+        superuser = User.objects.create_superuser(
+            email="review-superuser@example.com",
+            password="StrongPassword123!",
+        )
+
+        application = self.create_application(
+            email="superuser-review@example.com"
+        )
+
+        review = review_application(
+            application_id=application.pk,
+            reviewer=superuser,
+            decision=ApplicationReview.Decision.REJECTED,
+            reason="Test review by superuser.",
+        )
+
+        self.assertEqual(
+            review.decision,
+            ApplicationReview.Decision.REJECTED,
+        )
+
+    def test_superuser_without_committee_membership_cannot_reinstate(self):
+        superuser = User.objects.create_superuser(
+            email="technical-superuser@example.com",
+            password="StrongPassword123!",
+        )
+
+        revoked_membership = self.create_membership(
+            status=Membership.Status.REVOKED
+        )
+
+        with self.assertRaises(ValidationError):
+            record_membership_reinstatement(
+                membership_id=revoked_membership.pk,
+                recorded_by=superuser,
+                decision=MembershipReinstatement.Decision.APPROVED,
+                justification="Test reinstatement.",
+                executive_committee_reference="EC/MIN/2026/020",
+                decision_date=date(2026, 12, 1),
+            )
+
+        revoked_membership.refresh_from_db()
+        self.assertEqual(
+            revoked_membership.status,
+            Membership.Status.REVOKED,
+        )
+        self.assertFalse(
+            revoked_membership.reinstatement_requests.exists()
+        )

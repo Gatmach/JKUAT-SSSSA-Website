@@ -1,13 +1,7 @@
-
-
 from django.core.management.base import BaseCommand
 
-from .services import (
-    review_application,
-    transition_membership,
-    record_membership_reinstatement,
-    expire_membership_suspensions,
-)
+from memberships.services import expire_membership_suspensions
+
 
 class Command(BaseCommand):
     help = "Automatically restore memberships with expired suspensions."

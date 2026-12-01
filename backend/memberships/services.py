@@ -15,9 +15,40 @@ from .models import (
 )
 
 
+def _require_active_user(user):
+    """Require an active authenticated user."""
+    if (
+        not user
+        or not user.is_authenticated
+        or not user.is_active
+    ):
+        raise ValidationError(
+            "An active authenticated user is required."
+        )
+
+
+def _require_group_member(user, group_name, action):
+    """Require an active user with the specified group."""
+    _require_active_user(user)
+
+    if user.is_superuser:
+        return
+
+    if not user.groups.filter(name=group_name).exists():
+        raise ValidationError(
+            f"Only authorized {group_name} members may {action}."
+        )
+
+
 @transaction.atomic
 def review_application(*, application_id, reviewer, decision, reason=""):
     """Review an application and create an inactive account on approval."""
+    _require_group_member(
+        reviewer,
+        "Administrator",
+        "review membership applications",
+    )
+
     try:
         application = (
             MembershipApplication.objects
@@ -112,6 +143,12 @@ def create_membership(
     reason,
 ):
     """Create a membership from an approved application."""
+    _require_group_member(
+        created_by,
+        "Administrator",
+        "create memberships",
+    )
+
     try:
         application = (
             MembershipApplication.objects
@@ -197,6 +234,12 @@ def transition_membership(
     suspension_ends_at=None,
 ):
     """Perform an ordinary membership status transition with audit history."""
+    _require_group_member(
+        changed_by,
+        "Administrator",
+        "change membership statuses",
+    )
+
     try:
         membership = (
             Membership.objects
@@ -205,13 +248,6 @@ def transition_membership(
         )
     except Membership.DoesNotExist:
         raise ValidationError("The membership does not exist.")
-
-    if (
-        not changed_by
-        or not changed_by.is_authenticated
-        or not changed_by.is_active
-    ):
-        raise ValidationError("An active authenticated user is required.")
 
     reason = (reason or "").strip()
     if not reason:
@@ -301,21 +337,7 @@ def record_membership_reinstatement(
     decision_date,
 ):
     """Record a formal Executive Committee decision on a revoked membership."""
-    try:
-        membership = (
-            Membership.objects
-            .select_for_update()
-            .get(pk=membership_id)
-        )
-    except Membership.DoesNotExist:
-        raise ValidationError("The membership does not exist.")
-
-    if (
-        not recorded_by
-        or not recorded_by.is_authenticated
-        or not recorded_by.is_active
-    ):
-        raise ValidationError("An active authenticated user is required.")
+    _require_active_user(recorded_by)
 
     if not recorded_by.groups.filter(
         name="Executive Committee"
@@ -324,6 +346,15 @@ def record_membership_reinstatement(
             "Only an authorized Executive Committee member may record "
             "a committee reinstatement decision."
         )
+
+    try:
+        membership = (
+            Membership.objects
+            .select_for_update()
+            .get(pk=membership_id)
+        )
+    except Membership.DoesNotExist:
+        raise ValidationError("The membership does not exist.")
 
     if membership.status != Membership.Status.REVOKED:
         raise ValidationError(
@@ -458,4 +489,3 @@ def expire_membership_suspensions(*, now=None):
             restored_count += 1
 
     return restored_count
-
