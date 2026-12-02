@@ -1,10 +1,15 @@
 from django.contrib import admin
 from django.urls import path
 
-from accounts.views import ActivateAccountView
+from rest_framework_simplejwt.views import (
+    TokenObtainPairView,
+    TokenRefreshView,
+)
+
 from accounts.views import (
     ActivateAccountView,
     ResendActivationEmailView,
+    LogoutView,
 )
 
 urlpatterns = [
@@ -18,5 +23,20 @@ urlpatterns = [
         "api/accounts/resend-activation/",
         ResendActivationEmailView.as_view(),
         name="account-resend-activation",
+    ),
+    path(
+        "api/accounts/login/",
+        TokenObtainPairView.as_view(),
+        name="token-obtain-pair",
+    ),
+    path(
+        "api/accounts/token/refresh/",
+        TokenRefreshView.as_view(),
+        name="token-refresh",
+    ),
+    path(
+        "api/accounts/logout/",
+        LogoutView.as_view(),
+        name="account-logout",
     ),
 ]

@@ -361,3 +361,241 @@ class ResendActivationEmailTests(TestCase):
 
         self.assertEqual(response.status_code, 429)
         self.assertEqual(len(mail.outbox), 3)
+
+class JWTAuthenticationTests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.password = "StrongPassword123!"
+
+        self.user = User.objects.create_user(
+            email="jwt@example.com",
+            password=self.password,
+            is_active=True,
+        )
+
+        self.login_url = reverse("token-obtain-pair")
+        self.refresh_url = reverse("token-refresh")
+        self.logout_url = reverse("account-logout")
+
+    def login(self, email=None, password=None):
+        return self.client.post(
+            self.login_url,
+            {
+                "email": email or self.user.email,
+                "password": password or self.password,
+            },
+            format="json",
+        )
+
+    def test_user_can_login_with_email_and_password(self):
+        response = self.login()
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+
+    def test_invalid_password_is_rejected(self):
+        response = self.login(password="WrongPassword123!")
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_unknown_email_is_rejected(self):
+        response = self.login(email="unknown@example.com")
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_inactive_user_cannot_login(self):
+        self.user.is_active = False
+        self.user.save(update_fields=["is_active"])
+
+        response = self.login()
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_refresh_token_returns_new_tokens(self):
+        login_response = self.login()
+        refresh = login_response.data["refresh"]
+
+        response = self.client.post(
+            self.refresh_url,
+            {"refresh": refresh},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+
+    def test_rotated_refresh_token_cannot_be_reused(self):
+        login_response = self.login()
+        original_refresh = login_response.data["refresh"]
+
+        first_response = self.client.post(
+            self.refresh_url,
+            {"refresh": original_refresh},
+            format="json",
+        )
+
+        self.assertEqual(first_response.status_code, 200)
+
+        second_response = self.client.post(
+            self.refresh_url,
+            {"refresh": original_refresh},
+            format="json",
+        )
+
+        self.assertEqual(second_response.status_code, 401)
+
+    def test_authenticated_user_can_logout(self):
+        login_response = self.login()
+
+        access = login_response.data["access"]
+        refresh = login_response.data["refresh"]
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {access}"
+        )
+
+        response = self.client.post(
+            self.logout_url,
+            {"refresh": refresh},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 205)
+
+    def test_logged_out_refresh_token_cannot_be_reused(self):
+        login_response = self.login()
+
+        access = login_response.data["access"]
+        refresh = login_response.data["refresh"]
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {access}"
+        )
+
+        logout_response = self.client.post(
+            self.logout_url,
+            {"refresh": refresh},
+            format="json",
+        )
+
+        self.assertEqual(logout_response.status_code, 205)
+
+        refresh_response = self.client.post(
+            self.refresh_url,
+            {"refresh": refresh},
+            format="json",
+        )
+
+        self.assertEqual(refresh_response.status_code, 401)
+
+    def test_user_cannot_logout_another_users_refresh_token(self):
+        another_user = User.objects.create_user(
+            email="another@example.com",
+            password="AnotherStrongPassword123!",
+            is_active=True,
+        )
+
+        another_login = self.client.post(
+            self.login_url,
+            {
+                "email": another_user.email,
+                "password": "AnotherStrongPassword123!",
+            },
+            format="json",
+        )
+
+        own_login = self.login()
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Bearer {own_login.data['access']}"
+            )
+        )
+
+        response = self.client.post(
+            self.logout_url,
+            {"refresh": another_login.data["refresh"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_logout_requires_authentication(self):
+        login_response = self.login()
+
+        response = self.client.post(
+            self.logout_url,
+            {"refresh": login_response.data["refresh"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_foreign_refresh_token_remains_valid_after_logout_rejection(self):
+        another_user = User.objects.create_user(
+            email="another@example.com",
+            password="AnotherStrongPassword123!",
+            is_active=True,
+        )
+
+        another_login = self.client.post(
+            self.login_url,
+            {
+                "email": another_user.email,
+                "password": "AnotherStrongPassword123!",
+            },
+            format="json",
+        )
+
+        own_login = self.login()
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {own_login.data['access']}"
+        )
+
+        self.client.post(
+            self.logout_url,
+            {"refresh": another_login.data["refresh"]},
+            format="json",
+        )
+
+        response = self.client.post(
+            self.refresh_url,
+            {"refresh": another_login.data["refresh"]},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_logout_rejects_malformed_refresh_token(self):
+        login_response = self.login()
+
+        self.client.credentials(
+            HTTP_AUTHORIZATION=(
+                f"Bearer {login_response.data['access']}"
+            )
+        )
+
+        response = self.client.post(
+            self.logout_url,
+            {"refresh": "not-a-valid-refresh-token"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_login_accepts_uppercase_email(self):
+        response = self.login(email="JWT@EXAMPLE.COM")
+        self.assertEqual(response.status_code, 200)
+
+    def test_login_accepts_mixed_case_email(self):
+        response = self.login(email="Jwt@Example.Com")
+        self.assertEqual(response.status_code, 200)
+
+    def test_login_accepts_lowercase_email(self):
+        response = self.login(email="jwt@example.com")
+        self.assertEqual(response.status_code, 200)

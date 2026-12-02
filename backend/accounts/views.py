@@ -5,15 +5,16 @@ from django.db import transaction
 from django.utils.encoding import force_str
 from django.utils.http import urlsafe_base64_decode
 
-from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework import status, serializers
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
-from .serializers import AccountActivationSerializer
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.settings import api_settings
+from rest_framework_simplejwt.tokens import RefreshToken
+from .serializers import AccountActivationSerializer, ActivationResendSerializer
 
 from memberships.models import MembershipApplication
-from .serializers import ActivationResendSerializer
 from .services import send_account_activation_email
 from .throttles import (
     ActivationResendEmailThrottle,
@@ -93,4 +94,41 @@ class ResendActivationEmailView(APIView):
                 )
             },
             status=status.HTTP_200_OK,
+        )
+
+class LogoutSerializer(serializers.Serializer):
+    refresh = serializers.CharField(write_only=True)
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = LogoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        try:
+            refresh = RefreshToken(
+                serializer.validated_data["refresh"]
+            )
+
+            token_user_id = refresh[api_settings.USER_ID_CLAIM]
+
+            if str(token_user_id) != str(request.user.pk):
+                return Response(
+                    {"detail": "Invalid refresh token."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            refresh.blacklist()
+
+        except (TokenError, KeyError):
+            return Response(
+                {"detail": "Invalid or expired refresh token."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            {"detail": "Successfully logged out."},
+            status=status.HTTP_205_RESET_CONTENT,
         )
