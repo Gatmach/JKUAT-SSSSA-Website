@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     'core',
     'memberships',
     'rest_framework_simplejwt.token_blacklist',
+    'events',
 
     'django.contrib.admin',
     'django.contrib.auth',
