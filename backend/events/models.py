@@ -1,12 +1,13 @@
-
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from core.models import BaseModel, AuditModel, SoftDeleteModel
 from memberships.models import Membership
+
 
 class EventCategory(BaseModel):
     """Configurable categories used to classify association events."""
@@ -124,6 +125,19 @@ class Event(BaseModel, AuditModel, SoftDeleteModel):
     is_featured = models.BooleanField(default=False, db_index=True)
 
     archived_at = models.DateTimeField(null=True, blank=True)
+    postponement_reason = models.TextField(blank=True)
+
+    cancelled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    cancellation_reason = models.TextField(blank=True)
+
+    completed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
 
     class Meta:
         ordering = ["start_at"]
@@ -145,26 +159,89 @@ class Event(BaseModel, AuditModel, SoftDeleteModel):
 
         errors = {}
 
+        # Event schedule must have a positive duration.
+        if self.start_at and self.end_at and self.end_at <= self.start_at:
+            errors["end_at"] = "The event end must be after its start."
+
+        # Registration dates must form a valid window and finish by event start.
+        if (
+            self.registration_opens_at
+            and self.registration_closes_at
+            and self.registration_closes_at <= self.registration_opens_at
+        ):
+            errors["registration_closes_at"] = (
+                "Registration must close after it opens."
+            )
+
+        if self.registration_opens_at and self.start_at:
+            if self.registration_opens_at > self.start_at:
+                errors["registration_opens_at"] = (
+                    "Registration cannot open after the event starts."
+                )
+
+        if self.registration_closes_at and self.start_at:
+            if self.registration_closes_at > self.start_at:
+                errors["registration_closes_at"] = (
+                    "Registration cannot close after the event starts."
+                )
+
+        # Physical and hybrid events require a venue.
         if self.event_format in (self.Format.PHYSICAL, self.Format.HYBRID):
-            if not self.venue.strip():
+            if not self.venue or not self.venue.strip():
                 errors["venue"] = (
                     "A venue is required for physical and hybrid events."
                 )
 
+        # Online and hybrid events require a meeting URL.
         if self.event_format in (self.Format.ONLINE, self.Format.HYBRID):
-            if not self.online_meeting_url.strip():
+            if not self.online_meeting_url or not self.online_meeting_url.strip():
                 errors["online_meeting_url"] = (
                     "An online meeting URL is required for online and hybrid events."
                 )
 
+        # Timezone must be a valid IANA timezone identifier.
         try:
+            if not self.event_timezone:
+                raise ValueError
             ZoneInfo(self.event_timezone)
-        except (ZoneInfoNotFoundError, TypeError):
+        except (ZoneInfoNotFoundError, TypeError, ValueError):
             errors["event_timezone"] = "Enter a valid IANA timezone."
+
+        # Cancellation metadata belongs only to cancelled events.
+        if self.status == self.Status.CANCELLED:
+            if not self.cancelled_at:
+                errors["cancelled_at"] = (
+                    "A cancellation timestamp is required."
+                )
+            if not self.cancellation_reason or not self.cancellation_reason.strip():
+                errors["cancellation_reason"] = (
+                    "A cancellation reason is required."
+                )
+        elif self.cancelled_at or (self.cancellation_reason and self.cancellation_reason.strip()):
+            errors["status"] = (
+                "Cancellation details are only permitted for cancelled events."
+            )
+
+        # Completion metadata belongs only to completed events.
+        if self.status == self.Status.COMPLETED:
+            if not self.completed_at:
+                errors["completed_at"] = (
+                    "A completion timestamp is required."
+                )
+        elif self.completed_at:
+            errors["status"] = (
+                "A completion timestamp is only permitted for completed events."
+            )
+
+        # A postponed event must retain a reason for its current postponement.
+        if self.status == self.Status.POSTPONED:
+            if not self.postponement_reason or not self.postponement_reason.strip():
+                errors["postponement_reason"] = (
+                    "A postponement reason is required."
+                )
 
         if errors:
             raise ValidationError(errors)
-
 
     def __str__(self):
         return self.title
@@ -213,37 +290,89 @@ class EventOrganizerAssignment(BaseModel):
                 condition=Q(is_active=True),
                 name="unique_active_event_organizer",
             ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        is_active=True,
+                        revoked_at__isnull=True,
+                        revoked_by__isnull=True,
+                    )
+                    | Q(
+                        is_active=False,
+                        revoked_at__isnull=False,
+                        revoked_by__isnull=False,
+                    )
+                ),
+                name="event_organizer_revocation_consistency",
+            ),
         ]
 
     def clean(self):
         super().clean()
 
+        errors = {}
+
+        if not self.duties or not self.duties.strip():
+            errors["duties"] = (
+                "Organizer responsibilities must be specified."
+            )
+
         if self.event_id and self.organizer_id:
             if self.event.primary_coordinator_id == self.organizer_id:
-                raise ValidationError({
-                    "organizer": (
-                        "The primary Coordinator cannot also be "
-                        "assigned as an Organizer."
-                    )
-                })
+                errors["organizer"] = (
+                    "The primary Coordinator cannot also be "
+                    "assigned as an Organizer."
+                )
 
         if self.is_active and (
             self.revoked_at is not None or self.revoked_by_id is not None
         ):
-            raise ValidationError(
+            errors["is_active"] = (
                 "An active assignment cannot contain revocation details."
             )
 
         if not self.is_active and (
             self.revoked_at is None or self.revoked_by_id is None
         ):
-            raise ValidationError(
+            errors["is_active"] = (
                 "A revoked assignment must record who revoked it and when."
             )
 
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            previous = type(self).objects.get(pk=self.pk)
+
+            immutable_fields = (
+                "event_id",
+                "organizer_id",
+                "assigned_by_id",
+                "duties",
+            )
+
+            for field in immutable_fields:
+                if getattr(previous, field) != getattr(self, field):
+                    raise ValidationError(
+                        f"The assignment's {field} cannot be changed."
+                    )
+
+            if not previous.is_active:
+                raise ValidationError(
+                    "A revoked assignment cannot be modified or reactivated."
+                )
+
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Organizer assignment records cannot be deleted."
+        )
+
     def __str__(self):
         return f"{self.organizer} - {self.event}"
-
 
 
 class EventApprovalRound(BaseModel):
@@ -323,11 +452,11 @@ class EventApprovalRound(BaseModel):
 
         errors = {}
 
-        if self.review_deadline and self.submitted_at:
-            if self.review_deadline <= self.submitted_at:
-                errors["review_deadline"] = (
-                    "The review deadline must be after submission."
-                )
+        submission_time = self.submitted_at or timezone.now()
+        if self.review_deadline and self.review_deadline <= submission_time:
+            errors["review_deadline"] = (
+                "The review deadline must be after submission."
+            )
 
         if self.is_expedited and not self.expedited_reason.strip():
             errors["expedited_reason"] = (
@@ -348,7 +477,7 @@ class EventApprovalRound(BaseModel):
             raise ValidationError(errors)
 
     def save(self, *args, **kwargs):
-        if self.pk:
+        if not self._state.adding:
             previous = (
                 EventApprovalRound.objects
                 .filter(pk=self.pk)
@@ -391,8 +520,8 @@ class EventApprovalRound(BaseModel):
                         "A finalized approval round is immutable."
                     )
 
+        self.full_clean()
         super().save(*args, **kwargs)
-
 
     def __str__(self):
         return f"{self.event} - Approval Round {self.round_number}"
@@ -431,6 +560,11 @@ class EventApprovalEligibleMember(BaseModel):
                     "membership": "Only active members can be included."
                 })
 
+            if not self.membership.user.is_active:
+                raise ValidationError({
+                    "membership": "The member account must be active."
+                })
+
             if not self.membership.user.groups.filter(
                 name="Executive Committee"
             ).exists():
@@ -441,18 +575,18 @@ class EventApprovalEligibleMember(BaseModel):
                 })
 
     def save(self, *args, **kwargs):
-        if self.pk and EventApprovalEligibleMember.objects.filter(pk=self.pk).exists():
+        if not self._state.adding:
             raise ValidationError(
                 "An approval eligibility snapshot cannot be changed."
             )
 
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         raise ValidationError(
             "Approval eligibility records cannot be deleted."
         )
-
 
     def __str__(self):
         return (
@@ -485,20 +619,19 @@ class EventApprovalRecusal(BaseModel):
                 "reason": "A conflict-of-interest reason is required."
             })
 
-
     def save(self, *args, **kwargs):
-        if self.pk and EventApprovalRecusal.objects.filter(pk=self.pk).exists():
+        if not self._state.adding:
             raise ValidationError(
                 "A recorded conflict-of-interest declaration cannot be changed."
             )
 
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         raise ValidationError(
             "Conflict-of-interest declarations cannot be deleted."
         )
-
 
     def __str__(self):
         return f"Recusal - {self.eligible_member}"
@@ -535,7 +668,7 @@ class EventApprovalVote(BaseModel):
 
         errors = {}
 
-        if not self.pk and self.eligible_member_id:
+        if self._state.adding and self.eligible_member_id:
             eligible = self.eligible_member
 
             if eligible.approval_round.status != (
@@ -559,6 +692,11 @@ class EventApprovalVote(BaseModel):
                     "The member's association membership is not active."
                 )
 
+            if not membership.user.is_active:
+                errors["eligible_member"] = (
+                    "The member account is not active."
+                )
+
             if not membership.user.groups.filter(
                 name="Executive Committee"
             ).exists():
@@ -574,9 +712,8 @@ class EventApprovalVote(BaseModel):
         if errors:
             raise ValidationError(errors)
 
-
     def save(self, *args, **kwargs):
-        if self.pk:
+        if not self._state.adding:
             previous = (
                 EventApprovalVote.objects
                 .filter(pk=self.pk)
@@ -621,6 +758,7 @@ class EventApprovalVote(BaseModel):
                             "A reason is required to invalidate a vote."
                         )
 
+        self.full_clean()
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -628,6 +766,168 @@ class EventApprovalVote(BaseModel):
             "EC votes cannot be deleted. Vote history must be preserved."
         )
 
-
     def __str__(self):
         return f"{self.eligible_member} - {self.decision}"
+
+
+class EventCoordinatorReassignment(BaseModel):
+    """Permanent record of an EC-authorized event Coordinator reassignment."""
+
+    event = models.ForeignKey(
+        Event,
+        on_delete=models.PROTECT,
+        related_name="coordinator_reassignments",
+    )
+
+    previous_coordinator = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="outgoing_event_coordinator_reassignments",
+    )
+
+    new_coordinator = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="incoming_event_coordinator_reassignments",
+    )
+
+    authorized_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="authorized_event_coordinator_reassignments",
+    )
+
+    reason = models.TextField()
+
+    authorized_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-authorized_at"]
+        indexes = [
+            models.Index(fields=["event", "authorized_at"]),
+            models.Index(fields=["new_coordinator", "authorized_at"]),
+        ]
+
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if self.previous_coordinator_id == self.new_coordinator_id:
+            errors["new_coordinator"] = (
+                "The incoming Coordinator must differ from the outgoing Coordinator."
+            )
+
+        if not self.reason or not self.reason.strip():
+            errors["reason"] = "A reassignment reason is required."
+
+        if not self.authorized_at:
+            errors["authorized_at"] = "The authorization date is required."
+
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError(
+                "Coordinator reassignment records cannot be modified."
+            )
+
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Coordinator reassignment records cannot be deleted."
+        )
+
+    def __str__(self):
+        return (
+            f"{self.event} - {self.previous_coordinator} "
+            f"to {self.new_coordinator}"
+        )
+
+
+class EventPostponement(BaseModel):
+    """Permanent audit history for event postponements."""
+
+    event = models.ForeignKey(
+        Event,
+        on_delete=models.PROTECT,
+        related_name="postponements",
+    )
+
+    previous_start_at = models.DateTimeField()
+    previous_end_at = models.DateTimeField()
+
+    new_start_at = models.DateTimeField()
+    new_end_at = models.DateTimeField()
+
+    reason = models.TextField()
+
+    postponed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="event_postponements",
+    )
+
+    postponed_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-postponed_at"]
+        indexes = [
+            models.Index(fields=["event", "postponed_at"]),
+        ]
+
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if not self.reason or not self.reason.strip():
+            errors["reason"] = "A postponement reason is required."
+
+        if self.previous_start_at and self.previous_end_at:
+            if self.previous_end_at <= self.previous_start_at:
+                errors["previous_end_at"] = (
+                    "The previous event end must be after its start."
+                )
+
+        if self.new_start_at and self.new_end_at:
+            if self.new_end_at <= self.new_start_at:
+                errors["new_end_at"] = (
+                    "The new event end must be after its start."
+                )
+
+        if (
+            self.previous_start_at == self.new_start_at
+            and self.previous_end_at == self.new_end_at
+        ):
+            errors["new_start_at"] = (
+                "A postponement must change the event schedule."
+            )
+
+        if not self.postponed_at:
+            errors["postponed_at"] = (
+                "A postponement timestamp is required."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError(
+                "Postponement history records cannot be modified."
+            )
+
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Postponement history records cannot be deleted."
+        )
+
+    def __str__(self):
+        return f"{self.event} - postponed at {self.postponed_at}"
