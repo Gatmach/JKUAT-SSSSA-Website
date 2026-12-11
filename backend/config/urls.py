@@ -1,5 +1,5 @@
 from django.contrib import admin
-from django.urls import path
+from django.urls import path, include
 
 from rest_framework_simplejwt.views import (
     TokenObtainPairView,
@@ -39,4 +39,8 @@ urlpatterns = [
         LogoutView.as_view(),
         name="account-logout",
     ),
+    path (
+        "api/events/",
+        include("events.urls"),
+    )
 ]
