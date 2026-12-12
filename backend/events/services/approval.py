@@ -1,5 +1,5 @@
 from datetime import timedelta
-
+from rest_framework.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import Count
@@ -207,10 +207,21 @@ def declare_recusal(
     )
 
     if membership.user_id != declared_by.pk:
-        raise ValidationError(
+        raise PermissionDenied(
             "You can only declare your own conflict of interest."
         )
-
+    if (
+        not declared_by.is_active
+        or not membership.user.is_active
+        or membership.status != Membership.Status.ACTIVE
+        or not declared_by.groups.filter(
+            name="Executive Committee"
+        ).exists()
+    ):
+        raise PermissionDenied(
+            "Only an active Executive Committee member with active "
+            "association membership can declare a recusal."
+        )
     if EventApprovalRecusal.objects.filter(
         eligible_member=eligible_member
     ).exists():
@@ -315,31 +326,27 @@ def cast_approval_vote(
     )
 
     if membership.user_id != voter.pk:
-        raise ValidationError(
+        raise PermissionDenied(
             "You can only cast your own vote."
         )
 
-    if not voter.is_active or not membership.user.is_active:
-        raise ValidationError(
-            "Your user account is not active."
-        )
-
-    if membership.status != Membership.Status.ACTIVE:
-        raise ValidationError(
-            "Your association membership is not active."
-        )
-
-    if not voter.groups.filter(
-        name="Executive Committee"
-    ).exists():
-        raise ValidationError(
-            "You are no longer a member of the Executive Committee."
+    if (
+        not voter.is_active
+        or not membership.user.is_active
+        or membership.status != Membership.Status.ACTIVE
+        or not voter.groups.filter(
+            name="Executive Committee"
+        ).exists()
+    ):
+        raise PermissionDenied(
+            "Only an active Executive Committee member with active "
+            "association membership can cast a vote."
         )
 
     if EventApprovalRecusal.objects.filter(
         eligible_member=eligible_member
     ).exists():
-        raise ValidationError(
+        raise PermissionDenied(
             "A recused member cannot vote."
         )
 
@@ -558,9 +565,9 @@ def finalize_approval_round(
         )
 
         if not is_active_ec_member:
-            raise ValidationError(
-                "Only an active Executive Committee member can finalize "
-                "an approval decision."
+            raise PermissionDenied(
+                "Only an active Executive Committee member with active "
+                "association membership can finalize an approval decision."
             )
 
     # Revalidate votes before calculating the outcome.

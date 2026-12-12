@@ -6,6 +6,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from rest_framework.exceptions import PermissionDenied
+
 from memberships.models import Membership
 
 from events.models import (
@@ -14,7 +16,6 @@ from events.models import (
     EventOrganizerAssignment,
     EventPostponement,
 )
-
 from events.services.approval import open_approval_round
 
 
@@ -31,17 +32,17 @@ def _require_active_coordinator(coordinator):
     if (
         not coordinator
         or not getattr(coordinator, "is_authenticated", False)
-        or not coordinator.pk
+        or not getattr(coordinator, "pk", None)
         or not coordinator.is_active
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "An active authenticated user is required."
         )
 
     if not coordinator.groups.filter(
         name="Event Coordinator"
     ).exists():
-        raise ValidationError(
+        raise PermissionDenied(
             "Only authorized Event Coordinators may perform this action."
         )
 
@@ -57,17 +58,17 @@ def _require_active_membership(user):
             .get(user=user)
         )
     except Membership.DoesNotExist:
-        raise ValidationError(
+        raise PermissionDenied(
             "The user must have an association membership."
         )
 
     if membership.status != Membership.Status.ACTIVE:
-        raise ValidationError(
+        raise PermissionDenied(
             "The user's association membership must be active."
         )
 
     if not membership.user.is_active:
-        raise ValidationError(
+        raise PermissionDenied(
             "The user's account must be active."
         )
 
@@ -98,7 +99,7 @@ def _require_primary_coordinator(event, coordinator):
     """Ensure the Coordinator owns the event."""
 
     if event.primary_coordinator_id != coordinator.pk:
-        raise ValidationError(
+        raise PermissionDenied(
             "Only the event's primary Coordinator may perform this action."
         )
 
@@ -281,7 +282,6 @@ def submit_event_for_approval(
             "Only draft events can be submitted for approval."
         )
 
-    # Validate the complete event before submission.
     event.full_clean()
 
     if review_deadline is None:
@@ -315,8 +315,6 @@ def submit_event_for_approval(
         ]
     )
 
-    # The approval round and eligibility snapshot are created
-    # in the same transaction as the event status change.
     approval_round = open_approval_round(
         event=event,
         submitted_by=coordinator,
@@ -374,7 +372,6 @@ def assign_event_organizer(
 
     User = get_user_model()
 
-    # Lock both user accounts in a consistent order.
     user_ids = sorted({
         coordinator.pk,
         organizer_id,
@@ -397,7 +394,7 @@ def assign_event_organizer(
         not coordinator_account
         or not coordinator_account.is_active
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "The Coordinator must have an active account."
         )
 
@@ -411,7 +408,6 @@ def assign_event_organizer(
             "The primary Coordinator cannot also be an Organizer."
         )
 
-    # Lock and validate both association memberships.
     memberships = {
         membership.user_id: membership
         for membership in (
@@ -431,7 +427,7 @@ def assign_event_organizer(
         or coordinator_membership.status != Membership.Status.ACTIVE
         or not coordinator_membership.user.is_active
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "The Coordinator must have active association membership."
         )
 
@@ -595,7 +591,6 @@ def postpone_event(
     previous_start_at = event.start_at
     previous_end_at = event.end_at
 
-    # Save the historical record before changing the event schedule.
     postponement = EventPostponement.objects.create(
         event=event,
         previous_start_at=previous_start_at,

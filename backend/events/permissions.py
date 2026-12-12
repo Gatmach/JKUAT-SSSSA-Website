@@ -21,11 +21,10 @@ def has_active_membership(user):
         status=Membership.Status.ACTIVE,
     ).exists()
 
-
 def has_group(user, group_name):
-    """Check explicit group membership; superuser status is insufficient."""
+    """Check explicit group membership for an active authenticated user."""
 
-    if not user or not user.is_authenticated:
+    if not user or not user.is_authenticated or not user.is_active:
         return False
 
     return user.groups.filter(name=group_name).exists()

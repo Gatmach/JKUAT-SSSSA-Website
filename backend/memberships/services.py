@@ -4,6 +4,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from rest_framework.exceptions import PermissionDenied
+
 from accounts.services import send_account_activation_email
 
 from .models import (
@@ -15,6 +17,10 @@ from .models import (
 )
 
 
+# ---------------------------------------------------------------------
+# Authorization helpers
+# ---------------------------------------------------------------------
+
 def _require_active_user(user):
     """Require an active authenticated user."""
     if (
@@ -22,27 +28,40 @@ def _require_active_user(user):
         or not user.is_authenticated
         or not user.is_active
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "An active authenticated user is required."
         )
 
 
 def _require_group_member(user, group_name, action):
-    """Require an active user with the specified group."""
+    """
+    Require an active authenticated user who explicitly belongs
+    to the specified authorization group.
+
+    Superuser status does not bypass group membership.
+    """
     _require_active_user(user)
 
-    if user.is_superuser:
-        return
-
     if not user.groups.filter(name=group_name).exists():
-        raise ValidationError(
+        raise PermissionDenied(
             f"Only authorized {group_name} members may {action}."
         )
 
 
+# ---------------------------------------------------------------------
+# Membership application review
+# ---------------------------------------------------------------------
+
 @transaction.atomic
-def review_application(*, application_id, reviewer, decision, reason=""):
+def review_application(
+    *,
+    application_id,
+    reviewer,
+    decision,
+    reason="",
+):
     """Review an application and create an inactive account on approval."""
+
     _require_group_member(
         reviewer,
         "Administrator",
@@ -56,7 +75,9 @@ def review_application(*, application_id, reviewer, decision, reason=""):
             .get(pk=application_id)
         )
     except MembershipApplication.DoesNotExist:
-        raise ValidationError("The membership application does not exist.")
+        raise ValidationError(
+            "The membership application does not exist."
+        )
 
     reviewable_statuses = {
         MembershipApplication.Status.SUBMITTED,
@@ -68,15 +89,17 @@ def review_application(*, application_id, reviewer, decision, reason=""):
             "Only submitted or under-review applications can be reviewed."
         )
 
-    if decision not in {
-        ApplicationReview.Decision.APPROVED,
-        ApplicationReview.Decision.REJECTED,
-    }:
-        raise ValidationError("Invalid application review decision.")
+    if decision not in ApplicationReview.Decision.values:
+        raise ValidationError(
+            "Invalid application review decision."
+        )
 
     reason = (reason or "").strip()
 
-    if decision == ApplicationReview.Decision.REJECTED and not reason:
+    if (
+        decision == ApplicationReview.Decision.REJECTED
+        and not reason
+    ):
         raise ValidationError(
             "A reason is required when rejecting an application."
         )
@@ -91,6 +114,8 @@ def review_application(*, application_id, reviewer, decision, reason=""):
     )
     review.full_clean()
 
+    user = None
+
     if decision == ApplicationReview.Decision.APPROVED:
         if application.user_id:
             raise ValidationError(
@@ -99,14 +124,16 @@ def review_application(*, application_id, reviewer, decision, reason=""):
 
         User = get_user_model()
 
-        if User.objects.filter(email__iexact=application.email.strip()).exists():
+        email = application.email.strip()
+
+        if User.objects.filter(email__iexact=email).exists():
             raise ValidationError(
                 "An account already exists for this email address. "
                 "The existing account must be resolved before approval."
             )
 
         user = User.objects.create_user(
-            email=application.email.strip(),
+            email=email,
             password=None,
             first_name=application.first_name,
             last_name=application.last_name,
@@ -115,6 +142,7 @@ def review_application(*, application_id, reviewer, decision, reason=""):
 
         application.user = user
         application.status = MembershipApplication.Status.APPROVED
+
     else:
         application.status = MembershipApplication.Status.REJECTED
 
@@ -122,16 +150,27 @@ def review_application(*, application_id, reviewer, decision, reason=""):
 
     application.updated_by = reviewer
     application.save(
-        update_fields=["user", "status", "updated_by", "updated_at"]
+        update_fields=[
+            "user",
+            "status",
+            "updated_by",
+            "updated_at",
+        ]
     )
 
-    if decision == ApplicationReview.Decision.APPROVED:
+    if user is not None:
         transaction.on_commit(
-            lambda: send_account_activation_email(user)
+            lambda user_id=user.pk: send_account_activation_email(
+                get_user_model().objects.get(pk=user_id)
+            )
         )
 
     return review
 
+
+# ---------------------------------------------------------------------
+# Membership creation
+# ---------------------------------------------------------------------
 
 @transaction.atomic
 def create_membership(
@@ -143,6 +182,7 @@ def create_membership(
     reason,
 ):
     """Create a membership from an approved application."""
+
     _require_group_member(
         created_by,
         "Administrator",
@@ -156,11 +196,23 @@ def create_membership(
             .get(pk=application_id)
         )
     except MembershipApplication.DoesNotExist:
-        raise ValidationError("The membership application does not exist.")
+        raise ValidationError(
+            "The membership application does not exist."
+        )
 
     if application.status != MembershipApplication.Status.APPROVED:
         raise ValidationError(
             "Only approved applications can create memberships."
+        )
+
+    if not application.user_id:
+        raise ValidationError(
+            "The approved application has no associated user account."
+        )
+
+    if not user or not user.is_authenticated:
+        raise ValidationError(
+            "A valid authenticated user is required."
         )
 
     if application.user_id != user.pk:
@@ -169,21 +221,28 @@ def create_membership(
         )
 
     if initial_status not in Membership.Status.values:
-        raise ValidationError("Invalid initial membership status.")
+        raise ValidationError(
+            "Invalid initial membership status."
+        )
 
     reason = (reason or "").strip()
+
     if not reason:
         raise ValidationError(
             "A reason is required when creating a membership."
         )
 
-    if Membership.objects.filter(source_application=application).exists():
+    if Membership.objects.filter(
+        source_application=application
+    ).exists():
         raise ValidationError(
             "A membership already exists for this application."
         )
 
     if Membership.objects.filter(user=user).exists():
-        raise ValidationError("This user already has a membership.")
+        raise ValidationError(
+            "This user already has a membership."
+        )
 
     membership = Membership(
         user=user,
@@ -218,11 +277,16 @@ def create_membership(
         changed_by=created_by,
         effective_at=timezone.now(),
     )
+
     history.full_clean()
     history.save()
 
     return membership
 
+
+# ---------------------------------------------------------------------
+# Ordinary membership status transitions
+# ---------------------------------------------------------------------
 
 @transaction.atomic
 def transition_membership(
@@ -233,7 +297,8 @@ def transition_membership(
     reason,
     suspension_ends_at=None,
 ):
-    """Perform an ordinary membership status transition with audit history."""
+    """Perform an authorized membership status transition with audit history."""
+
     _require_group_member(
         changed_by,
         "Administrator",
@@ -247,11 +312,16 @@ def transition_membership(
             .get(pk=membership_id)
         )
     except Membership.DoesNotExist:
-        raise ValidationError("The membership does not exist.")
+        raise ValidationError(
+            "The membership does not exist."
+        )
 
     reason = (reason or "").strip()
+
     if not reason:
-        raise ValidationError("A reason is required for every status change.")
+        raise ValidationError(
+            "A reason is required for every status change."
+        )
 
     allowed_transitions = {
         Membership.Status.ACTIVE: {
@@ -266,7 +336,9 @@ def transition_membership(
     }
 
     if new_status not in Membership.Status.values:
-        raise ValidationError("Invalid membership status.")
+        raise ValidationError(
+            "Invalid membership status."
+        )
 
     if new_status not in allowed_transitions[membership.status]:
         raise ValidationError(
@@ -285,9 +357,11 @@ def transition_membership(
                 raise ValidationError(
                     "The suspension end date must be in the future."
                 )
+
     elif suspension_ends_at is not None:
         raise ValidationError(
-            "A suspension end date can only be set for a suspended membership."
+            "A suspension end date can only be set for "
+            "a suspended membership."
         )
 
     previous_status = membership.status
@@ -320,11 +394,16 @@ def transition_membership(
         changed_by=changed_by,
         effective_at=effective_at,
     )
+
     history.full_clean()
     history.save()
 
     return membership
 
+
+# ---------------------------------------------------------------------
+# Exceptional Executive Committee reinstatement
+# ---------------------------------------------------------------------
 
 @transaction.atomic
 def record_membership_reinstatement(
@@ -336,16 +415,19 @@ def record_membership_reinstatement(
     executive_committee_reference,
     decision_date,
 ):
-    """Record a formal Executive Committee decision on a revoked membership."""
-    _require_active_user(recorded_by)
+    """
+    Record a formal Executive Committee reinstatement resolution.
 
-    if not recorded_by.groups.filter(
-        name="Executive Committee"
-    ).exists():
-        raise ValidationError(
-            "Only an authorized Executive Committee member may record "
-            "a committee reinstatement decision."
-        )
+    The resolution must already have been made through the applicable
+    committee decision process. This service records the resolution
+    and does not independently verify individual committee votes.
+    """
+
+    _require_group_member(
+        recorded_by,
+        "Executive Committee",
+        "record membership reinstatement decisions",
+    )
 
     try:
         membership = (
@@ -354,23 +436,31 @@ def record_membership_reinstatement(
             .get(pk=membership_id)
         )
     except Membership.DoesNotExist:
-        raise ValidationError("The membership does not exist.")
+        raise ValidationError(
+            "The membership does not exist."
+        )
 
     if membership.status != Membership.Status.REVOKED:
         raise ValidationError(
-            "Exceptional reinstatement is only applicable to revoked memberships."
+            "Exceptional reinstatement is only applicable "
+            "to revoked memberships."
         )
 
     if decision not in MembershipReinstatement.Decision.values:
-        raise ValidationError("Invalid reinstatement decision.")
+        raise ValidationError(
+            "Invalid reinstatement decision."
+        )
 
     justification = (justification or "").strip()
+
     executive_committee_reference = (
         executive_committee_reference or ""
     ).strip()
 
     if not justification:
-        raise ValidationError("A justification is required.")
+        raise ValidationError(
+            "A justification is required."
+        )
 
     if not executive_committee_reference:
         raise ValidationError(
@@ -385,6 +475,7 @@ def record_membership_reinstatement(
         decision_date=decision_date,
         recorded_by=recorded_by,
     )
+
     reinstatement.full_clean()
     reinstatement.save()
 
@@ -411,7 +502,8 @@ def record_membership_reinstatement(
             previous_status=previous_status,
             new_status=Membership.Status.ACTIVE,
             reason=(
-                "Exceptional reinstatement approved by the Executive Committee. "
+                "Exceptional reinstatement approved by the "
+                "Executive Committee. "
                 f"Resolution: {executive_committee_reference}. "
                 f"Justification: {justification}"
             ),
@@ -421,14 +513,20 @@ def record_membership_reinstatement(
             changed_by=recorded_by,
             effective_at=effective_at,
         )
+
         history.full_clean()
         history.save()
 
     return reinstatement
 
 
+# ---------------------------------------------------------------------
+# Automatic expiration of timed suspensions
+# ---------------------------------------------------------------------
+
 def expire_membership_suspensions(*, now=None):
     """Automatically restore memberships whose timed suspensions have expired."""
+
     now = now or timezone.now()
 
     expired_ids = (
@@ -478,11 +576,16 @@ def expire_membership_suspensions(*, now=None):
                 membership=membership,
                 previous_status=previous_status,
                 new_status=Membership.Status.ACTIVE,
-                reason="Time-limited suspension expired automatically.",
-                change_source=MembershipStatusHistory.ChangeSource.SYSTEM,
+                reason=(
+                    "Time-limited suspension expired automatically."
+                ),
+                change_source=(
+                    MembershipStatusHistory.ChangeSource.SYSTEM
+                ),
                 changed_by=None,
                 effective_at=effective_at,
             )
+
             history.full_clean()
             history.save()
 

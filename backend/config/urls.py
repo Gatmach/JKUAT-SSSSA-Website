@@ -39,8 +39,12 @@ urlpatterns = [
         LogoutView.as_view(),
         name="account-logout",
     ),
-    path (
-        "api/events/",
-        include("events.urls"),
-    )
+    path(
+    "api/events/",
+    include("events.urls"),
+    ),
+    path(
+        "api/memberships/",
+        include("memberships.urls"),
+    ),
 ]

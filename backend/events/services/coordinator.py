@@ -3,7 +3,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
-
+from rest_framework.exceptions import PermissionDenied
 from memberships.models import Membership
 
 from events.models import (
@@ -31,7 +31,7 @@ def reassign_event_coordinator(
         or not authorized_by.is_authenticated
         or not authorized_by.pk
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "An authenticated Executive Committee member is required."
         )
 
@@ -83,12 +83,12 @@ def reassign_event_coordinator(
     new_coordinator = users.get(new_coordinator_id)
 
     if not authorizer or not authorizer.is_active:
-        raise ValidationError(
+        raise PermissionDenied(
             "The authorizing EC member must have an active account."
         )
 
     if not new_coordinator or not new_coordinator.is_active:
-        raise ValidationError(
+        raise PermissionDenied(
             "The incoming Coordinator must have an active account."
         )
 
@@ -110,7 +110,7 @@ def reassign_event_coordinator(
         not authorizer_membership
         or authorizer_membership.status != Membership.Status.ACTIVE
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "The authorizing user must have active association membership."
         )
 
@@ -118,7 +118,7 @@ def reassign_event_coordinator(
         not coordinator_membership
         or coordinator_membership.status != Membership.Status.ACTIVE
     ):
-        raise ValidationError(
+        raise PermissionDenied(
             "The incoming Coordinator must have active association membership."
         )
 
@@ -126,14 +126,14 @@ def reassign_event_coordinator(
     if not authorizer.groups.filter(
         name="Executive Committee"
     ).exists():
-        raise ValidationError(
+        raise PermissionDenied(
             "Only an active Executive Committee member may authorize reassignment."
         )
 
     if not new_coordinator.groups.filter(
         name="Event Coordinator"
     ).exists():
-        raise ValidationError(
+        raise PermissionDenied(
             "The incoming user must belong to the Event Coordinator group."
         )
 
@@ -143,7 +143,7 @@ def reassign_event_coordinator(
         organizer=new_coordinator,
         is_active=True,
     ).exists():
-        raise ValidationError(
+        raise PermissionDenied(
             "Revoke the user's active Organizer assignment before "
             "appointing them as the primary Coordinator."
         )

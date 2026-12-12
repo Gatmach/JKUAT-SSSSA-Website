@@ -1,14 +1,13 @@
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
 from django.shortcuts import get_object_or_404
 
 from rest_framework import status
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-
-from memberships.models import Membership
 
 from events.models import (
     Event,
@@ -82,7 +81,12 @@ def _raise_api_validation_error(exc):
 
 
 def _call_service(service, **kwargs):
-    """Run a business service and translate its validation errors."""
+    """
+    Execute a business service.
+
+    Translate Django validation errors into HTTP 400 responses.
+    Allow PermissionDenied and unexpected exceptions to propagate.
+    """
 
     try:
         return service(**kwargs)
@@ -101,7 +105,6 @@ def _base_event_queryset():
             "primary_coordinator",
         )
     )
-
 
 
 def _accessible_events(user):
@@ -136,10 +139,10 @@ def _accessible_events(user):
     if not user or not user.is_authenticated:
         return queryset.filter(public_events).distinct()
 
-    access_conditions = public_events
-
     if not has_active_membership(user):
         return queryset.filter(public_events).distinct()
+
+    access_conditions = public_events
 
     access_conditions |= Q(
         status=Event.Status.PUBLISHED,
@@ -147,7 +150,9 @@ def _accessible_events(user):
     )
 
     if has_group(user, EVENT_COORDINATOR):
-        access_conditions |= Q(primary_coordinator=user)
+        access_conditions |= Q(
+            primary_coordinator=user,
+        )
 
     if has_group(user, EVENT_ORGANIZER):
         access_conditions |= Q(
@@ -174,6 +179,7 @@ def _get_accessible_event(request, event_id):
 
 def _get_existing_event(event_id):
     """Retrieve a non-deleted event regardless of visibility or status."""
+
     return get_object_or_404(
         _base_event_queryset(),
         pk=event_id,
@@ -190,17 +196,33 @@ def _get_event_approval_round(event, round_id):
     )
 
 
+def _get_eligible_member_for_round(approval_round, eligible_member_id):
+    """
+    Retrieve an eligible EC member belonging to the specified round.
+    """
+
+    return get_object_or_404(
+        EventApprovalEligibleMember.objects.select_related(
+            "approval_round",
+            "membership",
+            "membership__user",
+        ),
+        pk=eligible_member_id,
+        approval_round=approval_round,
+    )
+
+
 def _require_ec_member(request):
     """Require active association membership and explicit EC membership."""
 
     if not has_active_membership(request.user):
-        raise ValidationError(
-            {"detail": "Active association membership is required."}
+        raise PermissionDenied(
+            "Active association membership is required."
         )
 
     if not has_group(request.user, EXECUTIVE_COMMITTEE):
-        raise ValidationError(
-            {"detail": "Executive Committee membership is required."}
+        raise PermissionDenied(
+            "Executive Committee membership is required."
         )
 
 
@@ -252,13 +274,8 @@ class EventListCreateView(APIView):
             has_active_membership(request.user)
             and has_group(request.user, EVENT_COORDINATOR)
         ):
-            raise ValidationError(
-                {
-                    "detail": (
-                        "An active Event Coordinator with active "
-                        "association membership is required."
-                    )
-                }
+            raise PermissionDenied(
+                "An active Event Coordinator with active association membership is required."
             )
 
         serializer = EventWriteSerializer(data=request.data)
@@ -390,11 +407,10 @@ class EventApprovalSubmissionView(APIView):
 # ---------------------------------------------------------------------
 
 class EventOrganizerAssignmentListCreateView(APIView):
-
     permission_classes = [IsAuthenticated]
 
     def get(self, request, event_id):
-        event = _get_accessible_event(request, event_id)
+        event = _get_existing_event(event_id)
 
         is_coordinator = (
             has_active_membership(request.user)
@@ -408,8 +424,8 @@ class EventOrganizerAssignmentListCreateView(APIView):
         )
 
         if not (is_coordinator or is_ec_member):
-            raise ValidationError(
-                {"detail": "You are not authorized to view organizer assignments."}
+            raise PermissionDenied(
+                "You are not authorized to view organizer assignments."
             )
 
         assignments = (
@@ -455,7 +471,7 @@ class EventOrganizerAssignmentRevokeView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, event_id, assignment_id):
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         assignment = _call_service(
             revoke_event_organizer,
@@ -479,7 +495,7 @@ class EventApprovalRoundListView(APIView):
     def get(self, request, event_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         approval_rounds = (
             EventApprovalRound.objects
@@ -509,7 +525,7 @@ class MyEventApprovalEligibilityView(APIView):
     def get(self, request, event_id, round_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         approval_round = _get_event_approval_round(
             event,
@@ -537,16 +553,23 @@ class MyEventApprovalEligibilityView(APIView):
 # EC conflict-of-interest declaration
 # ---------------------------------------------------------------------
 
-
 class EventApprovalRecusalView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, event_id, round_id, eligible_member_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
-        _get_event_approval_round(event, round_id)
+        approval_round = _get_event_approval_round(
+            event,
+            round_id,
+        )
+
+        eligible_member = _get_eligible_member_for_round(
+            approval_round,
+            eligible_member_id,
+        )
 
         serializer = EventApprovalRecusalCreateSerializer(
             data=request.data,
@@ -555,7 +578,7 @@ class EventApprovalRecusalView(APIView):
 
         recusal = _call_service(
             declare_recusal,
-            eligible_member_id=eligible_member_id,
+            eligible_member_id=eligible_member.pk,
             declared_by=request.user,
             **serializer.validated_data,
         )
@@ -581,9 +604,17 @@ class EventApprovalVoteView(APIView):
     def post(self, request, event_id, round_id, eligible_member_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
-        _get_event_approval_round(event, round_id)
+        approval_round = _get_event_approval_round(
+            event,
+            round_id,
+        )
+
+        eligible_member = _get_eligible_member_for_round(
+            approval_round,
+            eligible_member_id,
+        )
 
         serializer = EventApprovalVoteCreateSerializer(
             data=request.data,
@@ -592,7 +623,7 @@ class EventApprovalVoteView(APIView):
 
         vote = _call_service(
             cast_approval_vote,
-            eligible_member_id=eligible_member_id,
+            eligible_member_id=eligible_member.pk,
             voter=request.user,
             **serializer.validated_data,
         )
@@ -618,7 +649,7 @@ class EventApprovalFinalizeView(APIView):
     def post(self, request, event_id, round_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         approval_round = _get_event_approval_round(
             event,
@@ -646,7 +677,7 @@ class EventCoordinatorReassignmentView(APIView):
     def post(self, request, event_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         serializer = EventCoordinatorReassignmentCreateSerializer(
             data=request.data,
@@ -678,7 +709,7 @@ class EventCoordinatorReassignmentHistoryView(APIView):
     def get(self, request, event_id):
         _require_ec_member(request)
 
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         reassignments = (
             EventCoordinatorReassignment.objects
@@ -707,7 +738,23 @@ class EventPostponementListCreateView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, event_id):
-        event = _get_accessible_event(request, event_id)
+        event = _get_existing_event(event_id)
+
+        is_coordinator = (
+            has_active_membership(request.user)
+            and has_group(request.user, EVENT_COORDINATOR)
+            and event.primary_coordinator_id == request.user.pk
+        )
+
+        is_ec_member = (
+            has_active_membership(request.user)
+            and has_group(request.user, EXECUTIVE_COMMITTEE)
+        )
+
+        if not (is_coordinator or is_ec_member):
+            raise PermissionDenied(
+                "You are not authorized to view postponement history."
+            )
 
         postponements = (
             EventPostponement.objects
@@ -726,7 +773,7 @@ class EventPostponementListCreateView(APIView):
         return Response(serializer.data)
 
     def post(self, request, event_id):
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         serializer = EventPostponementCreateSerializer(
             data=request.data,
@@ -754,7 +801,7 @@ class EventCancellationView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, event_id):
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         serializer = EventCancellationSerializer(
             data=request.data,
@@ -784,7 +831,7 @@ class EventCompletionView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, event_id):
-        event = _get_event_for_ec(event_id)
+        event = _get_existing_event(event_id)
 
         completed_event = _call_service(
             complete_event,

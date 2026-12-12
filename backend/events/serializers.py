@@ -1,6 +1,5 @@
 
 from rest_framework import serializers
-
 from events.models import (
     Event,
     EventCategory,
@@ -12,7 +11,6 @@ from events.models import (
     EventCoordinatorReassignment,
     EventPostponement,
 )
-
 
 # ---------------------------------------------------------------------
 # Event categories

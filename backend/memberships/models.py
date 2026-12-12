@@ -72,7 +72,6 @@ class MembershipApplication(BaseModel, AuditModel):
     )
     submitted_at = models.DateTimeField(auto_now_add=True)
 
-    # Links a corrected resubmission to its previous application.
     resubmission_of = models.ForeignKey(
         "self",
         on_delete=models.PROTECT,
@@ -80,6 +79,7 @@ class MembershipApplication(BaseModel, AuditModel):
         blank=True,
         related_name="resubmissions",
     )
+
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -116,23 +116,40 @@ class MembershipApplication(BaseModel, AuditModel):
     def clean(self):
         super().clean()
 
-        if (
-            self.applicant_category == self.ApplicantCategory.CONTINUING_STUDENT
-            and not self.expected_graduation_year
-        ):
-            raise ValidationError({
-                "expected_graduation_year":
-                    "Expected graduation year is required for continuing students."
-            })
+        errors = {}
+
+        if self.resubmission_of_id and self.pk:
+            if self.resubmission_of_id == self.pk:
+                errors["resubmission_of"] = (
+                    "An application cannot be a resubmission of itself."
+                )
 
         if (
-            self.applicant_category == self.ApplicantCategory.ALUMNUS
-            and not self.actual_graduation_year
+            self.applicant_category == self.ApplicantCategory.CONTINUING_STUDENT
         ):
-            raise ValidationError({
-                "actual_graduation_year":
+            if not self.expected_graduation_year:
+                errors["expected_graduation_year"] = (
+                    "Expected graduation year is required for continuing students."
+                )
+
+            if self.actual_graduation_year is not None:
+                errors["actual_graduation_year"] = (
+                    "Actual graduation year must not be provided for continuing students."
+                )
+
+        elif self.applicant_category == self.ApplicantCategory.ALUMNUS:
+            if not self.actual_graduation_year:
+                errors["actual_graduation_year"] = (
                     "Actual graduation year is required for alumni."
-            })
+                )
+
+            if self.expected_graduation_year is not None:
+                errors["expected_graduation_year"] = (
+                    "Expected graduation year must not be provided for alumni."
+                )
+
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return f"{self.first_name} {self.last_name} - {self.email}"
@@ -160,6 +177,26 @@ class ApplicationDocument(BaseModel):
         indexes = [
             models.Index(fields=["application", "document_type"]),
         ]
+
+    def clean(self):
+        super().clean()
+
+        if self.original_filename:
+            self.original_filename = self.original_filename.strip()
+
+        if self.document_type:
+            self.document_type = self.document_type.strip()
+
+        errors = {}
+
+        if not self.document_type:
+            errors["document_type"] = "Document type is required."
+
+        if not self.original_filename:
+            errors["original_filename"] = "Original filename is required."
+
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return f"{self.document_type} - {self.application}"
@@ -201,7 +238,9 @@ class ApplicationReview(BaseModel):
     def clean(self):
         super().clean()
 
-        if self.decision == self.Decision.REJECTED and not self.reason.strip():
+        self.reason = self.reason.strip()
+
+        if self.decision == self.Decision.REJECTED and not self.reason:
             raise ValidationError({
                 "reason": "A reason is required when rejecting an application."
             })
@@ -268,9 +307,9 @@ class Membership(BaseModel, AuditModel):
     status = models.CharField(
         max_length=10,
         choices=Status.choices,
-        # default=Status.ACTIVE,
         db_index=True,
     )
+
     suspension_ends_at = models.DateTimeField(
         null=True,
         blank=True,
@@ -311,30 +350,66 @@ class Membership(BaseModel, AuditModel):
             ),
         ]
 
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if self.applicant_category == MembershipApplication.ApplicantCategory.CONTINUING_STUDENT:
+            if not self.expected_graduation_year:
+                errors["expected_graduation_year"] = (
+                    "Expected graduation year is required for continuing students."
+                )
+
+            if self.actual_graduation_year is not None:
+                errors["actual_graduation_year"] = (
+                    "Actual graduation year must be empty for continuing students."
+                )
+
+        elif self.applicant_category == MembershipApplication.ApplicantCategory.ALUMNUS:
+            if not self.actual_graduation_year:
+                errors["actual_graduation_year"] = (
+                    "Actual graduation year is required for alumni."
+                )
+
+            if self.expected_graduation_year is not None:
+                errors["expected_graduation_year"] = (
+                    "Expected graduation year must be empty for alumni."
+                )
+
+        if self.status != self.Status.SUSPENDED and self.suspension_ends_at:
+            errors["suspension_ends_at"] = (
+                "A suspension end date can only be set for suspended memberships."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
     def save(self, *args, **kwargs):
-        # Protect academic identifiers from ordinary model-level edits.
         if self.pk:
             original = Membership.objects.filter(pk=self.pk).first()
 
             if original:
                 if original.registration_number != self.registration_number:
-                    raise ValidationError(
-                        {"registration_number":
-                         "Registration number cannot be changed."}
-                    )
+                    raise ValidationError({
+                        "registration_number": (
+                            "Registration number cannot be changed."
+                        )
+                    })
 
                 if original.course != self.course:
-                    raise ValidationError(
-                        {"course": "Course cannot be changed."}
-                    )
+                    raise ValidationError({
+                        "course": "Course cannot be changed."
+                    })
 
         super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.first_name} {self.last_name} - {self.registration_number}"
 
+
 class MembershipStatusHistory(BaseModel):
-    """Permanent record of membership status transitions."""
+    """Permanent, append-only record of membership status transitions."""
 
     class ChangeSource(models.TextChoices):
         USER = "USER", "User"
@@ -386,7 +461,10 @@ class MembershipStatusHistory(BaseModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(change_source="SYSTEM", changed_by__isnull=True)
+                    Q(
+                        change_source="SYSTEM",
+                        changed_by__isnull=True,
+                    )
                     | (
                         ~Q(change_source="SYSTEM")
                         & Q(changed_by__isnull=False)
@@ -399,21 +477,45 @@ class MembershipStatusHistory(BaseModel):
     def clean(self):
         super().clean()
 
+        errors = {}
+
+        if not self.reason or not self.reason.strip():
+            errors["reason"] = "A reason is required for every status change."
+
         if self.change_source == self.ChangeSource.SYSTEM:
             if self.changed_by_id is not None:
-                raise ValidationError({
-                    "changed_by": "System changes must not have a human actor."
-                })
+                errors["changed_by"] = (
+                    "System changes must not have a human actor."
+                )
+
         elif self.changed_by_id is None:
-            raise ValidationError({
-                "changed_by": "A human actor is required for this change source."
-            })
+            errors["changed_by"] = (
+                "A human actor is required for this change source."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if self.pk and MembershipStatusHistory.objects.filter(pk=self.pk).exists():
+            raise ValidationError(
+                "Membership status history records cannot be modified."
+            )
+
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Membership status history records cannot be deleted."
+        )
 
     def __str__(self):
         return f"{self.membership} - {self.new_status}"
-        
+
+
 class MembershipReinstatement(BaseModel):
-    """Records an exceptional Executive Committee reinstatement decision."""
+    """Permanent record of an exceptional Executive Committee reinstatement decision."""
 
     class Decision(models.TextChoices):
         APPROVED = "APPROVED", "Approved"
@@ -446,6 +548,48 @@ class MembershipReinstatement(BaseModel):
 
     class Meta:
         ordering = ["-decision_date"]
+
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if not self.justification or not self.justification.strip():
+            errors["justification"] = (
+                "A justification is required for a reinstatement decision."
+            )
+
+        if (
+            not self.executive_committee_reference
+            or not self.executive_committee_reference.strip()
+        ):
+            errors["executive_committee_reference"] = (
+                "An Executive Committee reference is required."
+            )
+
+        if self.membership_id:
+            if self.membership.status != Membership.Status.REVOKED:
+                errors["membership"] = (
+                    "A reinstatement decision can only be recorded "
+                    "for a revoked membership."
+                )
+
+        if errors:
+            raise ValidationError(errors)
+
+    def save(self, *args, **kwargs):
+        if self.pk and MembershipReinstatement.objects.filter(pk=self.pk).exists():
+            raise ValidationError(
+                "Membership reinstatement records cannot be modified."
+            )
+
+        self.full_clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError(
+            "Membership reinstatement records cannot be deleted."
+        )
 
     def __str__(self):
         return f"{self.membership} - {self.decision}"

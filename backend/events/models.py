@@ -1,3 +1,4 @@
+
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
@@ -131,7 +132,6 @@ class Event(BaseModel, AuditModel, SoftDeleteModel):
         null=True,
         blank=True,
     )
-
     cancellation_reason = models.TextField(blank=True)
 
     completed_at = models.DateTimeField(
@@ -152,7 +152,6 @@ class Event(BaseModel, AuditModel, SoftDeleteModel):
                 name="event_capacity_positive_or_unlimited",
             ),
         ]
-
 
     def clean(self):
         super().clean()
@@ -213,11 +212,14 @@ class Event(BaseModel, AuditModel, SoftDeleteModel):
                 errors["cancelled_at"] = (
                     "A cancellation timestamp is required."
                 )
+
             if not self.cancellation_reason or not self.cancellation_reason.strip():
                 errors["cancellation_reason"] = (
                     "A cancellation reason is required."
                 )
-        elif self.cancelled_at or (self.cancellation_reason and self.cancellation_reason.strip()):
+        elif self.cancelled_at or (
+            self.cancellation_reason and self.cancellation_reason.strip()
+        ):
             errors["status"] = (
                 "Cancellation details are only permitted for cancelled events."
             )
@@ -453,6 +455,7 @@ class EventApprovalRound(BaseModel):
         errors = {}
 
         submission_time = self.submitted_at or timezone.now()
+
         if self.review_deadline and self.review_deadline <= submission_time:
             errors["review_deadline"] = (
                 "The review deadline must be after submission."
@@ -589,10 +592,7 @@ class EventApprovalEligibleMember(BaseModel):
         )
 
     def __str__(self):
-        return (
-            f"{self.membership} - "
-            f"{self.approval_round}"
-        )
+        return f"{self.membership} - {self.approval_round}"
 
 
 class EventApprovalRecusal(BaseModel):
@@ -822,7 +822,9 @@ class EventCoordinatorReassignment(BaseModel):
             errors["reason"] = "A reassignment reason is required."
 
         if not self.authorized_at:
-            errors["authorized_at"] = "The authorization date is required."
+            errors["authorized_at"] = (
+                "The authorization date is required."
+            )
 
         if errors:
             raise ValidationError(errors)
@@ -898,6 +900,17 @@ class EventPostponement(BaseModel):
                 errors["new_end_at"] = (
                     "The new event end must be after its start."
                 )
+
+        # A postponement must move the event start date forward.
+        if (
+            self.previous_start_at
+            and self.new_start_at
+            and self.new_start_at <= self.previous_start_at
+        ):
+            errors["new_start_at"] = (
+                "A postponed event must have a later start date "
+                "than its previous schedule."
+            )
 
         if (
             self.previous_start_at == self.new_start_at
