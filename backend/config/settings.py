@@ -171,6 +171,8 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "activation_resend_ip": "10/hour",
         "activation_resend_email": "3/hour",
+        "membership_application_submission_ip": "10/hour",
+        "membership_application_submission_email": "3/hour",
     },
 }
 

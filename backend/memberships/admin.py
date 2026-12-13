@@ -12,17 +12,22 @@ from .models import (
 
 
 class ReadOnlyAdmin(admin.ModelAdmin):
-    """Prevents direct modification of protected membership records."""
+    """Provides read-only access to membership records."""
+
+    def has_module_permission(self, request):
+        return request.user.is_superuser
+
+    def has_view_permission(self, request, obj=None):
+        return request.user.is_superuser
 
     def has_add_permission(self, request):
-        return request.user.is_superuser
+        return False
 
     def has_change_permission(self, request, obj=None):
-        return request.user.is_superuser
+        return False
 
     def has_delete_permission(self, request, obj=None):
-        return request.user.is_superuser
-
+        return False
 
 @admin.register(MembershipApplication)
 class MembershipApplicationAdmin(ReadOnlyAdmin):

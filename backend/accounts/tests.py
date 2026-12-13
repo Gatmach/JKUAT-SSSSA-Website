@@ -238,6 +238,14 @@ class AccountActivationTests(TestCase):
         self.user.refresh_from_db()
         self.assertFalse(self.user.is_active)
 
+    def test_malformed_uid_is_rejected(self):
+        response = self.activate(uid="%%%invalid%%%")
+
+        self.assertEqual(response.status_code, 400)
+
+        self.user.refresh_from_db()
+        self.assertFalse(self.user.is_active)
+
     def test_expired_token_is_rejected(self):
         with override_settings(PASSWORD_RESET_TIMEOUT=-1):
             response = self.activate()

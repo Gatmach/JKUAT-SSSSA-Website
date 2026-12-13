@@ -1,30 +1,34 @@
-from django.test import TestCase
-from django.utils import timezone
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
+
+from django.contrib.auth import get_user_model
+from django.contrib.auth.models import Group
+from django.core import mail
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.utils import timezone
 
-from django.contrib.auth.models import Group
-
-from .services import (
-    review_application,
-    create_membership,
-    transition_membership,
-    record_membership_reinstatement,
-    expire_membership_suspensions,
-)
-from django.core import mail
+from rest_framework.exceptions import PermissionDenied
 
 from accounts.models import User
+
 from .models import (
-    MembershipApplication,
     ApplicationReview,
     Membership,
-    MembershipStatusHistory,
+    MembershipApplication,
     MembershipReinstatement,
+    MembershipStatusHistory,
+)
+from .services import (
+    create_membership,
+    expire_membership_suspensions,
+    record_membership_reinstatement,
+    review_application,
+    transition_membership,
 )
 
+from django.urls import reverse
+from rest_framework.test import APIClient
 
 class MembershipTestDataMixin:
     def create_administrator(self, email="admin@example.com"):
@@ -451,7 +455,7 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
         membership = self.create_membership(status=Membership.Status.REVOKED)
         recorder = self.create_administrator("recorder@example.com")
 
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             record_membership_reinstatement(
                 membership_id=membership.pk,
                 recorded_by=recorder,
@@ -481,7 +485,10 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
         membership.refresh_from_db()
         history = membership.status_history.get()
 
-        self.assertEqual(reinstatement.decision, MembershipReinstatement.Decision.APPROVED)
+        self.assertEqual(
+            reinstatement.decision,
+            MembershipReinstatement.Decision.APPROVED,
+        )
         self.assertEqual(membership.status, Membership.Status.ACTIVE)
         self.assertEqual(history.previous_status, Membership.Status.REVOKED)
         self.assertEqual(history.new_status, Membership.Status.ACTIVE)
@@ -576,11 +583,13 @@ class MembershipHistoryTests(MembershipTestDataMixin, TestCase):
         self.assertEqual(membership.status, Membership.Status.ACTIVE)
         self.assertEqual(membership.status_history.count(), 1)
 
-class ApplicationReviewServiceTests(TestCase):
-    def setUp(self):
-        User = get_user_model()
 
-        self.reviewer = User.objects.create_user(
+class ApplicationReviewServiceTests(TestCase):
+
+    def setUp(self):
+        UserModel = get_user_model()
+
+        self.reviewer = UserModel.objects.create_user(
             email="reviewer@example.com",
             password="TestPassword123!",
         )
@@ -694,10 +703,10 @@ class ApplicationReviewServiceTests(TestCase):
 
         self.application.refresh_from_db()
 
-        User = get_user_model()
+        UserModel = get_user_model()
 
         self.assertEqual(
-            User.objects.filter(email="john@example.com").count(),
+            UserModel.objects.filter(email="john@example.com").count(),
             1,
         )
         self.assertIsNotNone(self.application.user_id)
@@ -714,16 +723,16 @@ class ApplicationReviewServiceTests(TestCase):
 
         self.assertIsNone(self.application.user_id)
 
-        User = get_user_model()
+        UserModel = get_user_model()
 
         self.assertFalse(
-            User.objects.filter(email="john@example.com").exists()
+            UserModel.objects.filter(email="john@example.com").exists()
         )
 
     def test_existing_email_prevents_approval(self):
-        User = get_user_model()
+        UserModel = get_user_model()
 
-        User.objects.create_user(
+        UserModel.objects.create_user(
             email="john@example.com",
             password="ExistingPassword123!",
         )
@@ -781,6 +790,7 @@ class ApplicationReviewServiceTests(TestCase):
 
 
 class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
+
     def setUp(self):
         self.administrator_group = Group.objects.get(name="Administrator")
         self.committee_group = Group.objects.get(name="Executive Committee")
@@ -803,7 +813,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         )
 
     def test_ordinary_user_cannot_review_application(self):
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             review_application(
                 application_id=self.application.pk,
                 reviewer=self.ordinary_user,
@@ -819,7 +829,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         self.assertFalse(self.application.reviews.exists())
 
     def test_committee_member_cannot_review_application(self):
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             review_application(
                 application_id=self.application.pk,
                 reviewer=self.committee_member,
@@ -830,7 +840,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         self.assertFalse(self.application.reviews.exists())
 
     def test_ordinary_user_cannot_create_membership(self):
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             create_membership(
                 application_id=self.application.pk,
                 user=self.member,
@@ -844,7 +854,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         )
 
     def test_committee_member_cannot_create_membership(self):
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             create_membership(
                 application_id=self.application.pk,
                 user=self.member,
@@ -858,7 +868,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         )
 
     def test_ordinary_user_cannot_change_membership_status(self):
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             transition_membership(
                 membership_id=self.membership.pk,
                 new_status=Membership.Status.SUSPENDED,
@@ -871,7 +881,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         self.assertFalse(self.membership.status_history.exists())
 
     def test_committee_member_cannot_change_ordinary_membership_status(self):
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             transition_membership(
                 membership_id=self.membership.pk,
                 new_status=Membership.Status.SUSPENDED,
@@ -888,6 +898,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
             email="superuser@example.com",
             password="StrongPassword123!",
         )
+        superuser.groups.add(self.administrator_group)
 
         membership = create_membership(
             application_id=self.application.pk,
@@ -911,6 +922,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
             email="review-superuser@example.com",
             password="StrongPassword123!",
         )
+        superuser.groups.add(self.administrator_group)
 
         application = self.create_application(
             email="superuser-review@example.com"
@@ -938,7 +950,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
             status=Membership.Status.REVOKED
         )
 
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(PermissionDenied):
             record_membership_reinstatement(
                 membership_id=revoked_membership.pk,
                 recorded_by=superuser,
@@ -956,3 +968,349 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
         self.assertFalse(
             revoked_membership.reinstatement_requests.exists()
         )
+
+
+class MembershipAPITests(MembershipTestDataMixin, TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+
+        self.administrator = self.create_administrator(
+            "admin-api@example.com"
+        )
+        self.committee_member = self.create_user(
+            "committee-api@example.com"
+        )
+        self.committee_member.groups.add(
+            Group.objects.get(name="Executive Committee")
+        )
+        self.ordinary_user = self.create_user(
+            "ordinary-api@example.com"
+        )
+
+    def authenticate(self, user):
+        self.client.force_authenticate(user=user)
+
+    def create_approved_application(self, email="approved-api@example.com"):
+        application = self.create_application(email=email)
+        member_user = self.create_user(email)
+
+        application.user = member_user
+        application.status = MembershipApplication.Status.APPROVED
+        application.save(update_fields=["user", "status"])
+
+        return application, member_user
+
+    def test_public_application_submission_succeeds(self):
+        payload = {
+            "first_name": "John",
+            "last_name": "Doe",
+            "email": "NEW-STUDENT@example.com",
+            "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+            "institution": MembershipApplication.Institution.JKUAT,
+            "applicant_category": (
+                MembershipApplication.ApplicantCategory.CONTINUING_STUDENT
+            ),
+            "registration_number": "JKUAT/2026/0001",
+            "course": "Computer Science",
+            "campus": "Main Campus",
+            "expected_graduation_year": 2029,
+        }
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            payload,
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.data["status"],
+            MembershipApplication.Status.SUBMITTED,
+        )
+        self.assertTrue(
+            MembershipApplication.objects.filter(
+                email="new-student@example.com"
+            ).exists()
+        )
+
+    def test_invalid_public_application_is_rejected(self):
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_anonymous_user_cannot_access_membership_list(self):
+        response = self.client.get(
+            reverse("membership-list")
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_ordinary_user_cannot_access_application_list(self):
+        self.authenticate(self.ordinary_user)
+
+        response = self.client.get(
+            reverse("membership-application-list")
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_committee_member_cannot_access_application_list(self):
+        self.authenticate(self.committee_member)
+
+        response = self.client.get(
+            reverse("membership-application-list")
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_administrator_can_access_application_list(self):
+        self.authenticate(self.administrator)
+
+        response = self.client.get(
+            reverse("membership-application-list")
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_administrator_can_review_application(self):
+        application = self.create_application(
+            email="review-api@example.com"
+        )
+        self.authenticate(self.administrator)
+
+        response = self.client.post(
+            reverse(
+                "membership-application-review",
+                kwargs={"application_id": application.pk},
+            ),
+            {
+                "decision": ApplicationReview.Decision.REJECTED,
+                "reason": "The submitted information could not be verified.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        application.refresh_from_db()
+        self.assertEqual(
+            application.status,
+            MembershipApplication.Status.REJECTED,
+        )
+        self.assertEqual(application.reviews.count(), 1)
+
+    def test_ordinary_user_cannot_review_application(self):
+        application = self.create_application(
+            email="unauthorized-review@example.com"
+        )
+        self.authenticate(self.ordinary_user)
+
+        response = self.client.post(
+            reverse(
+                "membership-application-review",
+                kwargs={"application_id": application.pk},
+            ),
+            {
+                "decision": ApplicationReview.Decision.REJECTED,
+                "reason": "Test rejection.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(application.reviews.exists())
+
+    def test_administrator_can_create_membership(self):
+        application, member_user = self.create_approved_application()
+        self.authenticate(self.administrator)
+
+        response = self.client.post(
+            reverse(
+                "membership-create",
+                kwargs={"application_id": application.pk},
+            ),
+            {
+                "initial_status": Membership.Status.ACTIVE,
+                "reason": "Application approved and membership verified.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertTrue(
+            Membership.objects.filter(user=member_user).exists()
+        )
+
+    def test_ordinary_user_cannot_create_membership(self):
+        application, member_user = self.create_approved_application(
+            "unauthorized-create@example.com"
+        )
+        self.authenticate(self.ordinary_user)
+
+        response = self.client.post(
+            reverse(
+                "membership-create",
+                kwargs={"application_id": application.pk},
+            ),
+            {
+                "initial_status": Membership.Status.ACTIVE,
+                "reason": "Unauthorized creation attempt.",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+        self.assertFalse(
+            Membership.objects.filter(user=member_user).exists()
+        )
+
+    def test_administrator_can_access_membership_list(self):
+        self.authenticate(self.administrator)
+
+        response = self.client.get(
+            reverse("membership-list")
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+    def test_administrator_can_suspend_membership(self):
+        membership = self.create_membership(
+            user=self.create_user("suspend-api@example.com"),
+        )
+        self.authenticate(self.administrator)
+
+        response = self.client.post(
+            reverse(
+                "membership-status-transition",
+                kwargs={"membership_id": membership.pk},
+            ),
+            {
+                "new_status": Membership.Status.SUSPENDED,
+                "reason": "Temporary suspension for verification.",
+                "suspension_ends_at": (
+                    timezone.now() + timedelta(days=30)
+                ).isoformat(),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        membership.refresh_from_db()
+        self.assertEqual(
+            membership.status,
+            Membership.Status.SUSPENDED,
+        )
+        self.assertEqual(membership.status_history.count(), 1)
+
+    def test_committee_member_cannot_change_ordinary_membership_status(self):
+        membership = self.create_membership(
+            user=self.create_user("committee-status-api@example.com"),
+        )
+        self.authenticate(self.committee_member)
+
+        response = self.client.post(
+            reverse(
+                "membership-status-transition",
+                kwargs={"membership_id": membership.pk},
+            ),
+            {
+                "new_status": Membership.Status.SUSPENDED,
+                "reason": "Unauthorized suspension attempt.",
+                "suspension_ends_at": (
+                    timezone.now() + timedelta(days=30)
+                ).isoformat(),
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        membership.refresh_from_db()
+        self.assertEqual(membership.status, Membership.Status.ACTIVE)
+
+    def test_ec_member_can_record_approved_reinstatement(self):
+        membership = self.create_membership(
+            user=self.create_user("reinstate-api@example.com"),
+            status=Membership.Status.REVOKED,
+        )
+        self.authenticate(self.committee_member)
+
+        response = self.client.post(
+            reverse(
+                "membership-reinstatement",
+                kwargs={"membership_id": membership.pk},
+            ),
+            {
+                "decision": MembershipReinstatement.Decision.APPROVED,
+                "justification": (
+                    "The Executive Committee approved reinstatement."
+                ),
+                "executive_committee_reference": "EC/MIN/2026/025",
+                "decision_date": "2026-12-01",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        membership.refresh_from_db()
+        self.assertEqual(membership.status, Membership.Status.ACTIVE)
+        self.assertEqual(membership.reinstatement_requests.count(), 1)
+        self.assertEqual(membership.status_history.count(), 1)
+
+    def test_administrator_without_ec_membership_cannot_reinstate(self):
+        membership = self.create_membership(
+            user=self.create_user("admin-reinstate-api@example.com"),
+            status=Membership.Status.REVOKED,
+        )
+        self.authenticate(self.administrator)
+
+        response = self.client.post(
+            reverse(
+                "membership-reinstatement",
+                kwargs={"membership_id": membership.pk},
+            ),
+            {
+                "decision": MembershipReinstatement.Decision.APPROVED,
+                "justification": "Attempted reinstatement.",
+                "executive_committee_reference": "EC/MIN/2026/026",
+                "decision_date": "2026-12-01",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+        membership.refresh_from_db()
+        self.assertEqual(membership.status, Membership.Status.REVOKED)
+        self.assertFalse(membership.reinstatement_requests.exists())
+
+    def test_invalid_reinstatement_payload_is_rejected(self):
+        membership = self.create_membership(
+            user=self.create_user("invalid-reinstate-api@example.com"),
+            status=Membership.Status.REVOKED,
+        )
+        self.authenticate(self.committee_member)
+
+        response = self.client.post(
+            reverse(
+                "membership-reinstatement",
+                kwargs={"membership_id": membership.pk},
+            ),
+            {
+                "decision": MembershipReinstatement.Decision.APPROVED,
+                "justification": "",
+                "executive_committee_reference": "",
+                "decision_date": "2026-12-01",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(membership.reinstatement_requests.exists())

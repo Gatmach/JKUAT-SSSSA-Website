@@ -80,7 +80,6 @@ def open_approval_round(
             user__is_active=True,
             user__groups__name="Executive Committee",
         )
-        .distinct()
         .order_by("pk")
     )
 

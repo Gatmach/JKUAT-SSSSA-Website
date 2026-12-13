@@ -33,7 +33,10 @@ from .services import (
     review_application,
     transition_membership,
 )
-
+from .throttles import (
+    MembershipApplicationSubmissionEmailThrottle,
+    MembershipApplicationSubmissionIPThrottle,
+)
 
 # ---------------------------------------------------------------------
 # Shared authorization and service helpers
@@ -92,6 +95,10 @@ class MembershipApplicationSubmissionView(APIView):
 
     permission_classes = [AllowAny]
 
+    throttle_classes = [
+        MembershipApplicationSubmissionIPThrottle,
+        MembershipApplicationSubmissionEmailThrottle,
+    ]
     def post(self, request):
         serializer = MembershipApplicationSubmissionSerializer(
             data=request.data,
