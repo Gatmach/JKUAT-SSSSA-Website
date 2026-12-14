@@ -159,7 +159,8 @@ EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() == "true"
 # Account activation
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:5173")
 PASSWORD_RESET_TIMEOUT = 60 * 60  # 1 hour
-
+# Membership document uploads
+DATA_UPLOAD_MAX_NUMBER_FILES = 5
 # Django REST Framework
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [

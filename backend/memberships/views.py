@@ -113,7 +113,7 @@ class MembershipApplicationSubmissionView(APIView):
                 "message": "Your membership application was submitted successfully.",
                 "application_id": str(application.pk),
                 "status": application.status,
-                "submitted_at": application.created_at,
+                "submitted_at": application.submitted_at,
             },
             status=status.HTTP_201_CREATED,
         )

@@ -1,9 +1,13 @@
 
+import warnings
+from pathlib import Path
+
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
 
-from rest_framework import serializers
+from PIL import Image, UnidentifiedImageError
 
+from rest_framework import serializers
 from .models import (
     ApplicationDocument,
     ApplicationReview,
@@ -13,6 +17,88 @@ from .models import (
     MembershipStatusHistory,
 )
 
+MAX_DOCUMENT_SIZE = 5 * 1024 * 1024  # 5 MB
+MAX_DOCUMENTS_PER_APPLICATION = 5
+
+ALLOWED_DOCUMENT_EXTENSIONS = {
+    ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+}
+
+ALLOWED_IMAGE_FORMATS = {
+    ".jpg": "JPEG",
+    ".jpeg": "JPEG",
+    ".png": "PNG",
+}
+
+
+def validate_application_document(file):
+    """Validate document size, extension, and actual file content."""
+
+    filename = Path(file.name).name
+    extension = Path(filename).suffix.lower()
+
+    if extension not in ALLOWED_DOCUMENT_EXTENSIONS:
+        raise serializers.ValidationError(
+            "Only PDF, JPG, JPEG, and PNG documents are accepted."
+        )
+
+    if file.size == 0:
+        raise serializers.ValidationError(
+            "Empty files cannot be uploaded."
+        )
+
+    if file.size > MAX_DOCUMENT_SIZE:
+        raise serializers.ValidationError(
+            "Each document must not exceed 5 MB."
+        )
+
+    try:
+        file.seek(0)
+
+        if extension == ".pdf":
+            if not file.read(5).startswith(b"%PDF-"):
+                raise serializers.ValidationError(
+                    "The uploaded file is not a valid PDF document."
+                )
+
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter(
+                    "error",
+                    Image.DecompressionBombWarning,
+                )
+
+                with Image.open(file) as image:
+                    if image.format != ALLOWED_IMAGE_FORMATS[extension]:
+                        raise serializers.ValidationError(
+                            "The file content does not match its extension."
+                        )
+
+                    image.verify()
+
+    except serializers.ValidationError:
+        raise
+
+    except (
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        OSError,
+        SyntaxError,
+        ValueError,
+        EOFError,    
+    ):
+        raise serializers.ValidationError(
+            "The uploaded document is invalid or corrupted."
+        )
+
+    finally:
+        file.seek(0)
+
+    return file
 
 def validate_model_instance(instance, *, exclude=None):
     """Run Django model validation and translate errors into DRF errors."""
@@ -30,7 +116,6 @@ def validate_model_instance(instance, *, exclude=None):
 # ---------------------------------------------------------------------
 # Application documents
 # ---------------------------------------------------------------------
-
 class ApplicationDocumentUploadSerializer(serializers.ModelSerializer):
     """Validate a supporting document uploaded with an application."""
 
@@ -43,13 +128,23 @@ class ApplicationDocumentUploadSerializer(serializers.ModelSerializer):
             "file",
         )
 
+    def validate_file(self, value):
+        return validate_application_document(value)
+
     def validate(self, attrs):
         attrs = super().validate(attrs)
+
+        filename = Path(attrs["file"].name).name
+
+        if len(filename) > 255:
+            raise serializers.ValidationError({
+                "file": "Filename must not exceed 255 characters."
+            })
 
         document = ApplicationDocument(
             document_type=attrs["document_type"],
             file=attrs["file"],
-            original_filename=attrs["file"].name,
+            original_filename=filename,
         )
 
         validate_model_instance(
@@ -58,7 +153,6 @@ class ApplicationDocumentUploadSerializer(serializers.ModelSerializer):
         )
 
         return attrs
-
 
 class ApplicationDocumentReadSerializer(serializers.ModelSerializer):
     """Expose document metadata without exposing a writable file field."""
@@ -87,6 +181,7 @@ class MembershipApplicationSubmissionSerializer(
         many=True,
         required=False,
         write_only=True,
+        max_length=MAX_DOCUMENTS_PER_APPLICATION,
     )
 
     class Meta:
@@ -155,6 +250,7 @@ class MembershipApplicationSubmissionSerializer(
                 for document_data in documents_data:
                     document = ApplicationDocument(
                         application=application,
+                        original_filename=document_data["file"].name,
                         **document_data,
                     )
 

@@ -29,6 +29,11 @@ from .services import (
 
 from django.urls import reverse
 from rest_framework.test import APIClient
+from io import BytesIO
+
+from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
+from django.core.cache import cache
 
 class MembershipTestDataMixin:
     def create_administrator(self, email="admin@example.com"):
@@ -973,6 +978,7 @@ class MembershipAuthorizationTests(MembershipTestDataMixin, TestCase):
 class MembershipAPITests(MembershipTestDataMixin, TestCase):
 
     def setUp(self):
+        cache.clear()
         self.client = APIClient()
 
         self.administrator = self.create_administrator(
@@ -1000,6 +1006,19 @@ class MembershipAPITests(MembershipTestDataMixin, TestCase):
         application.save(update_fields=["user", "status"])
 
         return application, member_user
+    def create_test_image(self, image_format="PNG"):
+        image_data = BytesIO()
+
+        Image.new(
+            "RGB",
+            (100, 100),
+            color="white",
+        ).save(image_data, format=image_format)
+
+        return image_data.getvalue()
+
+    def create_test_pdf(self):
+        return b"%PDF-1.7\nTest PDF content"
 
     def test_public_application_submission_succeeds(self):
         payload = {
@@ -1043,6 +1062,86 @@ class MembershipAPITests(MembershipTestDataMixin, TestCase):
 
         self.assertEqual(response.status_code, 400)
 
+    def test_application_submission_accepts_valid_pdf(self):
+        document = SimpleUploadedFile(
+            "identity.pdf",
+            self.create_test_pdf(),
+            content_type="application/pdf",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "John",
+                "last_name": "Doe",
+                "email": "pdf-student@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": (
+                    MembershipApplication.ApplicantCategory.CONTINUING_STUDENT
+                ),
+                "registration_number": "JKUAT/2026/0002",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2029,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(
+            response.data["status"],
+            MembershipApplication.Status.SUBMITTED,
+        )
+        application = MembershipApplication.objects.get(
+            email="pdf-student@example.com"
+        )
+
+        self.assertTrue(
+            application.documents.filter(
+                original_filename="identity.pdf"
+            ).exists()
+        )
+
+    def test_application_submission_accepts_valid_png(self):
+        document = SimpleUploadedFile(
+            "identity.png",
+            self.create_test_image("PNG"),
+            content_type="image/png",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Jane",
+                "last_name": "Doe",
+                "email": "png-student@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": (
+                    MembershipApplication.ApplicantCategory.CONTINUING_STUDENT
+                ),
+                "registration_number": "JKUAT/2026/0003",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2029,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        application = MembershipApplication.objects.get(
+            email="png-student@example.com"
+        )
+        self.assertTrue(
+            application.documents.filter(
+                original_filename="identity.png"
+            ).exists()
+        )
     def test_anonymous_user_cannot_access_membership_list(self):
         response = self.client.get(
             reverse("membership-list")
@@ -1314,3 +1413,325 @@ class MembershipAPITests(MembershipTestDataMixin, TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertFalse(membership.reinstatement_requests.exists())
+    def test_application_submission_rejects_empty_document(self):
+        document = SimpleUploadedFile(
+            "empty.pdf",
+            b"",
+            content_type="application/pdf",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Empty",
+                "last_name": "Document",
+                "email": "empty-document@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/EMPTY/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="empty-document@example.com"
+            ).exists()
+        )
+
+    def test_application_submission_rejects_unsupported_document_format(self):
+        document = SimpleUploadedFile(
+            "identity.txt",
+            b"This is not an accepted document format.",
+            content_type="text/plain",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Unsupported",
+                "last_name": "Document",
+                "email": "unsupported-document@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/UNSUPPORTED/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="unsupported-document@example.com"
+            ).exists()
+        )
+    def test_application_submission_rejects_invalid_pdf_content(self):
+        document = SimpleUploadedFile(
+            "identity.pdf",
+            b"This is plain text, not a PDF.",
+            content_type="application/pdf",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Invalid",
+                "last_name": "PDF",
+                "email": "invalid-pdf@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/INVALIDPDF/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="invalid-pdf@example.com"
+            ).exists()
+        )
+
+    def test_application_submission_rejects_invalid_png_content(self):
+        document = SimpleUploadedFile(
+            "identity.png",
+            b"This is plain text, not a PNG image.",
+            content_type="image/png",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Invalid",
+                "last_name": "PNG",
+                "email": "invalid-png@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/INVALIDPNG/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="invalid-png@example.com"
+            ).exists()
+        )
+
+    def test_application_submission_rejects_oversized_document(self):
+        document = SimpleUploadedFile(
+            "large.pdf",
+            b"%PDF-" + (b"A" * (5 * 1024 * 1024)),
+            content_type="application/pdf",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Large",
+                "last_name": "Document",
+                "email": "large-document@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/LARGE/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="large-document@example.com"
+            ).exists()
+        )
+
+    def test_application_submission_rejects_more_than_five_documents(self):
+        data = {
+            "first_name": "Multiple",
+            "last_name": "Documents",
+            "email": "too-many-documents@example.com",
+            "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+            "phone_number": "+254700000000",
+            "location": "Dadaab",
+            "institution": MembershipApplication.Institution.JKUAT,
+            "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+            "registration_number": "TEST/MULTIPLE/001",
+            "course": "Computer Science",
+            "campus": "Main Campus",
+            "expected_graduation_year": 2027,
+        }
+
+        for index in range(6):
+            data[f"documents[{index}]document_type"] = "identity"
+            data[f"documents[{index}]file"] = SimpleUploadedFile(
+                f"identity-{index}.pdf",
+                self.create_test_pdf(),
+                content_type="application/pdf",
+            )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            data,
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="too-many-documents@example.com"
+            ).exists()
+        )
+
+    def test_application_submission_accepts_valid_jpeg(self):
+        document = SimpleUploadedFile(
+            "identity.jpg",
+            self.create_test_image("JPEG"),
+            content_type="image/jpeg",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "JPEG",
+                "last_name": "Student",
+                "email": "jpeg-student@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/JPEG/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 201)
+
+        application = MembershipApplication.objects.get(
+            email="jpeg-student@example.com"
+        )
+        self.assertTrue(
+            application.documents.filter(
+                original_filename="identity.jpg"
+            ).exists()
+        )
+    
+    def test_application_submission_rejects_image_extension_mismatch(self):
+        document = SimpleUploadedFile(
+            "identity.jpg",
+            self.create_test_image("PNG"),
+            content_type="image/jpeg",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Mismatch",
+                "last_name": "Student",
+                "email": "mismatch-student@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/MISMATCH/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertFalse(
+            MembershipApplication.objects.filter(
+                email="mismatch-student@example.com"
+            ).exists()
+        )
+
+    def test_application_submission_rejects_long_document_filename(self):
+        filename = f"{'a' * 252}.pdf"
+        document = SimpleUploadedFile(
+            filename,
+            self.create_test_pdf(),
+            content_type="application/pdf",
+        )
+
+        response = self.client.post(
+            reverse("membership-application-submit"),
+            {
+                "first_name": "Long",
+                "last_name": "Filename",
+                "email": "long-filename@example.com",
+                "nationality": MembershipApplication.Nationality.SOUTH_SUDANESE,
+                "phone_number": "+254700000000",
+                "location": "Dadaab",
+                "institution": MembershipApplication.Institution.JKUAT,
+                "applicant_category": MembershipApplication.ApplicantCategory.CONTINUING_STUDENT,
+                "registration_number": "TEST/FILENAME/001",
+                "course": "Computer Science",
+                "campus": "Main Campus",
+                "expected_graduation_year": 2027,
+                "documents[0]document_type": "identity",
+                "documents[0]file": document,
+            },
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, 201)
+
+        application = MembershipApplication.objects.get(
+            email="long-filename@example.com"
+        )
+        saved_document = application.documents.get()
+
+        self.assertLessEqual(len(saved_document.original_filename), 255)
+        self.assertTrue(saved_document.original_filename.endswith(".pdf"))
