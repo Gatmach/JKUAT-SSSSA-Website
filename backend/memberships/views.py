@@ -1,7 +1,7 @@
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.shortcuts import get_object_or_404
-
+from django.db.models import Prefetch
 from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import (
@@ -13,9 +13,12 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .models import (
+    ApplicationDocument,
+    ApplicationReview,
     Membership,
     MembershipApplication,
     MembershipReinstatement,
+    MembershipStatusHistory,
 )
 from .serializers import (
     ApplicationReviewInputSerializer,
@@ -85,7 +88,46 @@ def execute_service(service, **kwargs):
 
         raise ValidationError(detail) from exc
 
+def membership_application_queryset():
+    """Return applications with their documents and reviews prefetched."""
 
+    return MembershipApplication.objects.prefetch_related(
+        Prefetch(
+            "documents",
+            queryset=ApplicationDocument.objects.order_by("created_at"),
+            to_attr="_prefetched_documents",
+        ),
+        Prefetch(
+            "reviews",
+            queryset=ApplicationReview.objects.select_related(
+                "reviewer"
+            ).order_by("created_at"),
+            to_attr="_prefetched_reviews",
+        ),
+    )
+
+def membership_queryset():
+    """Return memberships with related records and users efficiently loaded."""
+
+    return Membership.objects.select_related(
+        "user",
+        "source_application",
+    ).prefetch_related(
+        Prefetch(
+            "status_history",
+            queryset=MembershipStatusHistory.objects.select_related(
+                "changed_by"
+            ).order_by("effective_at", "created_at"),
+            to_attr="_prefetched_status_history",
+        ),
+        Prefetch(
+            "reinstatement_requests",
+            queryset=MembershipReinstatement.objects.select_related(
+                "recorded_by"
+            ).order_by("created_at"),
+            to_attr="_prefetched_reinstatements",
+        ),
+    )
 # ---------------------------------------------------------------------
 # Public membership application submission
 # ---------------------------------------------------------------------
@@ -130,9 +172,9 @@ class MembershipApplicationListView(APIView):
     ]
 
     def get(self, request):
-        applications = MembershipApplication.objects.all().order_by(
+        applications = membership_application_queryset().order_by(
             "-submitted_at"
-        )
+            )
 
         serializer = MembershipApplicationReadSerializer(
             applications,
@@ -153,7 +195,7 @@ class MembershipApplicationDetailView(APIView):
 
     def get(self, request, application_id):
         application = get_object_or_404(
-            MembershipApplication,
+            membership_application_queryset(),
             pk=application_id,
         )
 
@@ -187,7 +229,7 @@ class MembershipApplicationReviewView(APIView):
         )
 
         application = get_object_or_404(
-            MembershipApplication,
+            membership_application_queryset(),
             pk=application_id,
         )
 
@@ -232,7 +274,7 @@ class MembershipCreationView(APIView):
         )
 
         membership = get_object_or_404(
-            Membership,
+            membership_queryset(),
             source_application=application,
         )
 
@@ -260,10 +302,9 @@ class MembershipListView(APIView):
     ]
 
     def get(self, request):
-        memberships = Membership.objects.select_related(
-            "user",
-            "source_application",
-        ).order_by("-joined_at")
+        memberships = membership_queryset().order_by(
+            "-joined_at"
+            )
 
         serializer = MembershipReadSerializer(
             memberships,
@@ -284,10 +325,7 @@ class MembershipDetailView(APIView):
 
     def get(self, request, membership_id):
         membership = get_object_or_404(
-            Membership.objects.select_related(
-                "user",
-                "source_application",
-            ),
+            membership_queryset(),
             pk=membership_id,
         )
 
@@ -325,10 +363,7 @@ class MembershipStatusTransitionView(APIView):
         )
 
         membership = get_object_or_404(
-            Membership.objects.select_related(
-                "user",
-                "source_application",
-            ),
+            membership_queryset(),
             pk=membership_id,
         )
 
@@ -358,17 +393,11 @@ class MembershipReinstatementView(APIView):
         )
         serializer.is_valid(raise_exception=True)
 
-        execute_service(
+        reinstatement = execute_service(
             record_membership_reinstatement,
             membership_id=membership_id,
             recorded_by=request.user,
             **serializer.validated_data,
-        )
-
-        reinstatement = get_object_or_404(
-            MembershipReinstatement.objects.filter(
-                membership_id=membership_id
-            ).order_by("-created_at"),
         )
 
         response_serializer = MembershipReinstatementReadSerializer(

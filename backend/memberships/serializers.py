@@ -1,4 +1,3 @@
-
 import warnings
 from pathlib import Path
 
@@ -8,6 +7,7 @@ from django.db import transaction
 from PIL import Image, UnidentifiedImageError
 
 from rest_framework import serializers
+
 from .models import (
     ApplicationDocument,
     ApplicationReview,
@@ -16,6 +16,7 @@ from .models import (
     MembershipReinstatement,
     MembershipStatusHistory,
 )
+
 
 MAX_DOCUMENT_SIZE = 5 * 1024 * 1024  # 5 MB
 MAX_DOCUMENTS_PER_APPLICATION = 5
@@ -89,7 +90,7 @@ def validate_application_document(file):
         OSError,
         SyntaxError,
         ValueError,
-        EOFError,    
+        EOFError,
     ):
         raise serializers.ValidationError(
             "The uploaded document is invalid or corrupted."
@@ -100,8 +101,10 @@ def validate_application_document(file):
 
     return file
 
+
 def validate_model_instance(instance, *, exclude=None):
     """Run Django model validation and translate errors into DRF errors."""
+
     try:
         instance.full_clean(exclude=exclude or [])
     except DjangoValidationError as exc:
@@ -116,6 +119,7 @@ def validate_model_instance(instance, *, exclude=None):
 # ---------------------------------------------------------------------
 # Application documents
 # ---------------------------------------------------------------------
+
 class ApplicationDocumentUploadSerializer(serializers.ModelSerializer):
     """Validate a supporting document uploaded with an application."""
 
@@ -153,6 +157,7 @@ class ApplicationDocumentUploadSerializer(serializers.ModelSerializer):
         )
 
         return attrs
+
 
 class ApplicationDocumentReadSerializer(serializers.ModelSerializer):
     """Expose document metadata without exposing a writable file field."""
@@ -236,8 +241,6 @@ class MembershipApplicationSubmissionSerializer(
 
     @transaction.atomic
     def create(self, validated_data):
-        from django.db import transaction
-
         documents_data = validated_data.pop("documents", [])
         stored_files = []
 
@@ -259,7 +262,10 @@ class MembershipApplicationSubmissionSerializer(
                     finally:
                         if document.file and document.file.name:
                             stored_files.append(
-                                (document.file.storage, document.file.name)
+                                (
+                                    document.file.storage,
+                                    document.file.name,
+                                )
                             )
 
             return application
@@ -273,7 +279,6 @@ class MembershipApplicationSubmissionSerializer(
                     pass
 
             raise
-
 
 
 class MembershipApplicationReadSerializer(serializers.ModelSerializer):
@@ -310,9 +315,12 @@ class MembershipApplicationReadSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_documents(self, obj):
-        documents = ApplicationDocument.objects.filter(
-            application=obj
-        ).order_by("created_at")
+        documents = getattr(obj, "_prefetched_documents", None)
+
+        if documents is None:
+            documents = ApplicationDocument.objects.filter(
+                application=obj
+            ).order_by("created_at")
 
         return ApplicationDocumentReadSerializer(
             documents,
@@ -321,9 +329,12 @@ class MembershipApplicationReadSerializer(serializers.ModelSerializer):
         ).data
 
     def get_reviews(self, obj):
-        reviews = ApplicationReview.objects.filter(
-            application=obj
-        ).order_by("created_at")
+        reviews = getattr(obj, "_prefetched_reviews", None)
+
+        if reviews is None:
+            reviews = ApplicationReview.objects.filter(
+                application=obj
+            ).order_by("created_at")
 
         return ApplicationReviewReadSerializer(
             reviews,
@@ -435,9 +446,12 @@ class MembershipReadSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_status_history(self, obj):
-        history = MembershipStatusHistory.objects.filter(
-            membership=obj
-        ).order_by("effective_at", "created_at")
+        history = getattr(obj, "_prefetched_status_history", None)
+
+        if history is None:
+            history = MembershipStatusHistory.objects.filter(
+                membership=obj
+            ).order_by("effective_at", "created_at")
 
         return MembershipStatusHistoryReadSerializer(
             history,
@@ -446,9 +460,12 @@ class MembershipReadSerializer(serializers.ModelSerializer):
         ).data
 
     def get_reinstatement_requests(self, obj):
-        records = MembershipReinstatement.objects.filter(
-            membership=obj
-        ).order_by("created_at")
+        records = getattr(obj, "_prefetched_reinstatements", None)
+
+        if records is None:
+            records = MembershipReinstatement.objects.filter(
+                membership=obj
+            ).order_by("created_at")
 
         return MembershipReinstatementReadSerializer(
             records,
