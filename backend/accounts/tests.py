@@ -1,26 +1,25 @@
+import re
 from types import SimpleNamespace
+from urllib.parse import parse_qs, urlparse
 
 from django.contrib import admin
 from django.contrib.auth.models import Group
-from django.test import TestCase
-
-from .admin import CustomGroupAdmin, CustomUserAdmin
-from .models import User
-
+from django.core import mail
+from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.contrib.auth.tokens import default_token_generator
-from django.test import override_settings
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils.encoding import force_bytes
 from django.utils.http import urlsafe_base64_encode
 
 from rest_framework.test import APIClient
 
-from django.core import mail
-from django.core.cache import cache
-from django.core.exceptions import ValidationError
+from .admin import CustomGroupAdmin, CustomUserAdmin
+from .models import User
 
-from memberships.models import MembershipApplication
-
+from memberships.models import ApplicationReview, MembershipApplication
+from memberships.services import review_application
 class UserManagerTests(TestCase):
 
     def test_create_user(self):
@@ -280,6 +279,81 @@ class AccountActivationTests(TestCase):
 
         self.assertEqual(response.status_code, 400)
 
+import re
+from urllib.parse import urlparse, parse_qs
+
+class MembershipAccountActivationIntegrationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.reviewer = User.objects.create_user(
+            email="integration-reviewer@example.com",
+            password="StrongPassword123!",
+        )
+        self.reviewer.groups.add(Group.objects.get(name="Administrator"))
+
+        self.application = MembershipApplication.objects.create(
+            first_name="Integration",
+            last_name="Student",
+            email="integration-student@example.com",
+            nationality=MembershipApplication.Nationality.SOUTH_SUDANESE,
+            institution=MembershipApplication.Institution.JKUAT,
+            applicant_category=(
+                MembershipApplication.ApplicantCategory.CONTINUING_STUDENT
+            ),
+            registration_number="SC/2026/001",
+            course="Computer Science",
+            expected_graduation_year=2030,
+        )
+
+        self.activation_url = reverse("account-activate")
+        self.password = "Cedar!River#Moon2026"
+
+    def test_approved_application_account_can_be_activated(self):
+        with self.captureOnCommitCallbacks(execute=True) as callbacks:
+            review_application(
+                application_id=self.application.pk,
+                reviewer=self.reviewer,
+                decision=ApplicationReview.Decision.APPROVED,
+            )
+
+        self.application.refresh_from_db()
+        user = self.application.user
+
+        self.assertIsNotNone(user)
+        self.assertFalse(user.is_active)
+        self.assertFalse(user.has_usable_password())
+        self.assertEqual(len(callbacks), 1)
+        self.assertEqual(len(mail.outbox), 1)
+
+        email = mail.outbox[0]
+        self.assertEqual(email.to, [self.application.email])
+
+        match = re.search(r"https?://\S+", email.body)
+        self.assertIsNotNone(match)
+
+        query = parse_qs(urlparse(match.group(0)).query)
+        self.assertIn("uid", query)
+        self.assertIn("token", query)
+
+        response = self.client.post(
+            self.activation_url,
+            {
+                "uid": query["uid"][0],
+                "token": query["token"][0],
+                "password": self.password,
+                "confirm_password": self.password,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        user.refresh_from_db()
+        self.application.refresh_from_db()
+
+        self.assertTrue(user.is_active)
+        self.assertTrue(user.check_password(self.password))
+        self.assertEqual(self.application.user_id, user.pk)
 
 class ResendActivationEmailTests(TestCase):
 
