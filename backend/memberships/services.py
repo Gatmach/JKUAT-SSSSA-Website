@@ -16,6 +16,33 @@ from .models import (
     MembershipReinstatement,
 )
 
+def _schedule_event_approval_vote_invalidation(*, membership_id):
+    """Invalidate affected event approval votes after membership changes."""
+
+    def invalidate_votes():
+        from events.models import (
+            EventApprovalEligibleMember,
+            EventApprovalRound,
+        )
+        from events.services.approval import (
+            invalidate_ineligible_votes,
+        )
+
+        approval_round_ids = (
+            EventApprovalEligibleMember.objects
+            .filter(
+                membership_id=membership_id,
+                approval_round__status=EventApprovalRound.Status.OPEN,
+            )
+            .values_list("approval_round_id", flat=True)
+            .distinct()
+        )
+
+        for approval_round_id in approval_round_ids:
+            invalidate_ineligible_votes(
+                approval_round_id=approval_round_id,
+            )
+    transaction.on_commit(invalidate_votes, robust=True)
 
 # ---------------------------------------------------------------------
 # Authorization helpers
@@ -394,9 +421,13 @@ def transition_membership(
         changed_by=changed_by,
         effective_at=effective_at,
     )
-
     history.full_clean()
     history.save()
+
+    if new_status != Membership.Status.ACTIVE:
+        _schedule_event_approval_vote_invalidation(
+            membership_id=membership.pk,
+        )
 
     return membership
 

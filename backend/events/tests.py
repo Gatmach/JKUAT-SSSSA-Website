@@ -40,7 +40,7 @@ from events.services.approval import (
     invalidate_ineligible_votes,
 )
 from events.services.coordinator import reassign_event_coordinator
-
+from memberships.services import transition_membership
 
 class EventTestDataMixin:
     """Reusable fixtures for Events tests."""
@@ -496,6 +496,51 @@ class EventApprovalTests(EventTestDataMixin, TestCase):
             event,
             approval_round,
             eligible_members,
+        )
+    def test_suspending_member_invalidates_their_open_round_vote(self):
+        (
+            coordinator,
+            ec_one,
+            ec_two,
+            membership_one,
+            membership_two,
+            event,
+            approval_round,
+            eligible_members,
+        ) = self.create_approval_setup()
+
+        eligible_one = next(
+            member
+            for member in eligible_members
+            if member.membership_id == membership_one.pk
+        )
+
+        vote = cast_approval_vote(
+            eligible_member_id=eligible_one.pk,
+            voter=ec_one,
+            decision=EventApprovalVote.Decision.APPROVE,
+        )
+        
+        with self.captureOnCommitCallbacks(execute=True):
+            transition_membership(
+                membership_id=membership_one.pk,
+                new_status=Membership.Status.SUSPENDED,
+                changed_by=self.create_user(groups=("Administrator",)),
+                reason="Integration test suspension.",
+            )
+
+        vote.refresh_from_db()
+
+        self.assertIsNotNone(vote.invalidated_at)
+        self.assertIn(
+            "association membership is no longer active",
+            vote.invalidation_reason,
+        )
+
+        approval_round.refresh_from_db()
+        self.assertEqual(
+            approval_round.status,
+            EventApprovalRound.Status.OPEN,
         )
 
     def test_submission_opens_approval_round(self):
