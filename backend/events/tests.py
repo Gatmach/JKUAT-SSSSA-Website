@@ -1073,6 +1073,86 @@ class EventCoordinatorReassignmentTests(EventTestDataMixin, TestCase):
                 reason="Reassignment reason.",
             )
 
+    def test_cancelled_event_can_have_coordinator_reassigned(self):
+        old_coordinator, _ = self.create_coordinator()
+        new_coordinator, _ = self.create_coordinator()
+        authorizer, _ = self.create_ec_member()
+        event = self.create_event(old_coordinator)
+
+        Event.objects.filter(pk=event.pk).update(
+            status=Event.Status.CANCELLED,
+            cancelled_at=timezone.now(),
+            cancellation_reason="Event no longer feasible.",
+        )
+
+        event.refresh_from_db()
+
+        reassignment = reassign_event_coordinator(
+            event_id=event.pk,
+            new_coordinator_id=new_coordinator.pk,
+            authorized_by=authorizer,
+            reason="Administrative continuity.",
+        )
+
+        event.refresh_from_db()
+
+        self.assertEqual(event.primary_coordinator, new_coordinator)
+        self.assertEqual(event.status, Event.Status.CANCELLED)
+        self.assertEqual(reassignment.event, event)
+
+    def test_completed_event_can_have_coordinator_reassigned(self):
+        old_coordinator, _ = self.create_coordinator()
+        new_coordinator, _ = self.create_coordinator()
+        authorizer, _ = self.create_ec_member()
+        event = self.create_event(old_coordinator)
+
+        Event.objects.filter(pk=event.pk).update(
+            status=Event.Status.COMPLETED,
+            completed_at=timezone.now(),
+        )
+
+        event.refresh_from_db()
+
+        reassignment = reassign_event_coordinator(
+            event_id=event.pk,
+            new_coordinator_id=new_coordinator.pk,
+            authorized_by=authorizer,
+            reason="Administrative continuity.",
+        )
+
+        event.refresh_from_db()
+
+        self.assertEqual(event.primary_coordinator, new_coordinator)
+        self.assertEqual(event.status, Event.Status.COMPLETED)
+        self.assertEqual(reassignment.event, event)
+
+    def test_deleted_event_cannot_have_coordinator_reassigned(self):
+        old_coordinator, _ = self.create_coordinator()
+        new_coordinator, _ = self.create_coordinator()
+        authorizer, _ = self.create_ec_member()
+        event = self.create_event(old_coordinator)
+
+        event.soft_delete()
+
+        with self.assertRaises(ValidationError):
+            reassign_event_coordinator(
+                event_id=event.pk,
+                new_coordinator_id=new_coordinator.pk,
+                authorized_by=authorizer,
+                reason="Administrative continuity.",
+            )
+
+        event.refresh_from_db()
+
+        self.assertEqual(event.primary_coordinator, old_coordinator)
+        self.assertTrue(event.is_deleted)
+        self.assertEqual(
+            EventCoordinatorReassignment.objects.filter(
+                event=event
+            ).count(),
+            0,
+        )
+
 
 class EventLifecycleTests(EventTestDataMixin, TestCase):
 
