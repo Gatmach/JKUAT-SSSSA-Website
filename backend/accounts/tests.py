@@ -18,8 +18,15 @@ from rest_framework.test import APIClient
 from .admin import CustomGroupAdmin, CustomUserAdmin
 from .models import User
 
-from memberships.models import ApplicationReview, MembershipApplication
+from memberships.models import (
+    ApplicationReview,
+    Membership,
+    MembershipApplication,
+)
+
 from memberships.services import review_application
+
+
 class UserManagerTests(TestCase):
 
     def test_create_user(self):
@@ -681,3 +688,91 @@ class JWTAuthenticationTests(TestCase):
     def test_login_accepts_lowercase_email(self):
         response = self.login(email="jwt@example.com")
         self.assertEqual(response.status_code, 200)
+
+
+class CurrentUserProfileTests(TestCase):
+
+    def setUp(self):
+        self.client = APIClient()
+        self.url = reverse("account-me")
+
+        self.user = User.objects.create_user(
+            email="profile@example.com",
+            password="StrongPassword123!",
+            first_name="John",
+            last_name="Doe",
+        )
+
+    def test_unauthenticated_user_cannot_access_profile(self):
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_authenticated_user_without_membership_gets_null_membership(self):
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["email"], self.user.email)
+        self.assertIsNone(response.data["membership"])
+        self.assertEqual(response.data["groups"], [])
+
+    def test_profile_includes_user_groups(self):
+        group = Group.objects.get(name="Event Coordinator")
+        self.user.groups.add(group)
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["groups"], ["Event Coordinator"])
+
+    def test_profile_includes_membership_details(self):
+        application = MembershipApplication.objects.create(
+            first_name="John",
+            last_name="Doe",
+            email=self.user.email,
+            nationality=MembershipApplication.Nationality.SOUTH_SUDANESE,
+            institution=MembershipApplication.Institution.JKUAT,
+            applicant_category=(
+                MembershipApplication.ApplicantCategory.CONTINUING_STUDENT
+            ),
+            registration_number="JKUAT/2022/0001",
+            course="Computer Science",
+            campus="Main Campus",
+            expected_graduation_year=2027,
+            status=MembershipApplication.Status.APPROVED,
+            user=self.user,
+        )
+
+        Membership.objects.create(
+            user=self.user,
+            source_application=application,
+            nationality=application.nationality,
+            institution=application.institution,
+            applicant_category=application.applicant_category,
+            first_name=application.first_name,
+            last_name=application.last_name,
+            email=application.email,
+            registration_number=application.registration_number,
+            course=application.course,
+            campus=application.campus,
+            expected_graduation_year=application.expected_graduation_year,
+            status=Membership.Status.ACTIVE,
+        )
+
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data["membership"]["status"], "ACTIVE")
+        self.assertEqual(
+            response.data["membership"]["registration_number"],
+            "JKUAT/2022/0001",
+        )
+        self.assertEqual(
+            response.data["membership"]["course"],
+            "Computer Science",
+        )

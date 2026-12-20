@@ -10,10 +10,16 @@ from accounts.views import (
     ActivateAccountView,
     ResendActivationEmailView,
     LogoutView,
+    CurrentUserView,
 )
 
 urlpatterns = [
     path("admin/", admin.site.urls),
+    path(
+        "api/accounts/me/",
+        CurrentUserView.as_view(),
+        name="account-me",
+    ),
     path(
         "api/accounts/activate/",
         ActivateAccountView.as_view(),

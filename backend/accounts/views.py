@@ -12,14 +12,25 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.settings import api_settings
 from rest_framework_simplejwt.tokens import RefreshToken
-from .serializers import AccountActivationSerializer, ActivationResendSerializer
-
+from .serializers import (
+    AccountActivationSerializer,
+    ActivationResendSerializer,
+    CurrentUserSerializer,
+)
 from memberships.models import MembershipApplication
 from .services import send_account_activation_email
 from .throttles import (
     ActivationResendEmailThrottle,
     ActivationResendIPThrottle,
 )
+
+class CurrentUserView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        serializer = CurrentUserSerializer(request.user)
+        return Response(serializer.data)
+
 
 class ActivateAccountView(APIView):
     permission_classes = [AllowAny]

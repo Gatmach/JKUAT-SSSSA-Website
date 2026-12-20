@@ -1,0 +1,268 @@
+
+.hero-section {
+  position: relative;
+  overflow: hidden;
+  padding: 110px 0 120px;
+  background:
+    radial-gradient(circle at 85% 20%, rgba(255, 255, 255, 0.09), transparent 28%),
+    linear-gradient(115deg, #102e55 0%, #153d70 65%, #20548a 100%);
+  color: #ffffff;
+}
+
+.hero-content {
+  position: relative;
+  z-index: 1;
+}
+
+.hero-label,
+.section-label {
+  display: inline-block;
+  margin-bottom: 22px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.hero-label {
+  color: #ffaaa6;
+}
+
+.hero-section h1 {
+  max-width: 850px;
+  margin-bottom: 24px;
+  color: #ffffff;
+  font-size: clamp(2.8rem, 6vw, 5rem);
+  font-weight: 800;
+  letter-spacing: -0.055em;
+  line-height: 1.06;
+}
+
+.hero-section h1 span {
+  color: #ff8b85;
+}
+
+.hero-description {
+  max-width: 660px;
+  margin-bottom: 34px;
+  color: #e0e8f2;
+  font-size: 1.1rem;
+  line-height: 1.8;
+}
+
+.hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.secondary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 0 22px;
+  border: 1px solid rgba(255, 255, 255, 0.65);
+  border-radius: 6px;
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  transition: background 0.2s ease;
+}
+
+.secondary-button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.welcome-section {
+  padding: 90px 0;
+  background: #ffffff;
+}
+
+.welcome-section .container {
+  max-width: 900px;
+}
+
+.section-label {
+  margin-bottom: 14px;
+  color: var(--accent);
+}
+
+.welcome-section h2,
+.home-membership-section h2 {
+  margin-bottom: 20px;
+  font-size: clamp(2rem, 4vw, 2.8rem);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+.welcome-section p,
+.home-membership-section p {
+  max-width: 760px;
+  margin-bottom: 24px;
+  color: var(--text-muted);
+  font-size: 1.05rem;
+  line-height: 1.8;
+}
+
+.text-link {
+  color: var(--primary);
+  font-weight: 700;
+}
+
+.text-link:hover {
+  color: var(--accent);
+}
+
+.home-membership-section {
+  padding: 70px 0;
+  background: var(--surface);
+}
+
+.home-membership-section .container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 40px;
+}
+
+.home-membership-section h2 {
+  margin-bottom: 12px;
+}
+
+.home-membership-section p {
+  margin-bottom: 0;
+}
+
+.home-membership-section .primary-button {
+  flex-shrink: 0;
+}
+
+@media (max-width: 700px) {
+  .hero-section {
+    padding: 80px 0 90px;
+  }
+
+  .hero-description {
+    font-size: 1rem;
+  }
+
+  .welcome-section {
+    padding: 68px 0;
+  }
+
+  .home-membership-section {
+    padding: 60px 0;
+  }
+
+  .home-membership-section .container {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 24px;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .hero-actions a {
+    width: 100%;
+  }
+}
+
+
+.highlights-section {
+  padding: 90px 0;
+  background: var(--surface);
+}
+
+.highlights-heading {
+  max-width: 700px;
+  margin-bottom: 42px;
+}
+
+.highlights-heading h2 {
+  margin-bottom: 16px;
+  font-size: clamp(2rem, 4vw, 2.8rem);
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+.highlights-heading > p {
+  color: var(--text-muted);
+  font-size: 1.05rem;
+  line-height: 1.8;
+}
+
+.highlights-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.highlight-card {
+  min-height: 270px;
+  padding: 32px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #ffffff;
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease;
+}
+
+.highlight-card:hover {
+  transform: translateY(-5px);
+  box-shadow: 0 12px 28px rgba(16, 46, 85, 0.08);
+}
+
+.highlight-number {
+  display: inline-block;
+  margin-bottom: 30px;
+  color: var(--accent);
+  font-size: 0.9rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.highlight-card h3 {
+  margin-bottom: 14px;
+  font-size: 1.3rem;
+  font-weight: 800;
+}
+
+.highlight-card p {
+  margin-bottom: 0;
+  color: var(--text-muted);
+  font-size: 0.95rem;
+  line-height: 1.8;
+}
+
+@media (max-width: 900px) {
+  .highlights-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .highlights-section {
+    padding: 68px 0;
+  }
+
+  .highlights-grid {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .highlight-card {
+    min-height: auto;
+    padding: 26px;
+  }
+
+  .highlight-number {
+    margin-bottom: 20px;
+  }
+}

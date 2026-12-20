@@ -1,0 +1,158 @@
+
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 100;
+  background: #ffffff;
+  border-bottom: 1px solid var(--border);
+}
+
+.site-header > .container {
+  min-height: 88px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 32px;
+}
+
+.site-brand {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.brand-name {
+  color: var(--primary);
+  font-size: 1.35rem;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+}
+
+.brand-description {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.main-navigation,
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+}
+
+.main-navigation a,
+.login-link {
+  color: #344054;
+  font-size: 0.9rem;
+  font-weight: 600;
+  transition: color 0.2s ease;
+}
+
+.main-navigation a:hover,
+.login-link:hover {
+  color: var(--accent);
+}
+
+.header-actions {
+  gap: 20px;
+}
+
+.apply-button,
+.primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 0 22px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    transform 0.2s ease;
+}
+
+.apply-button:hover,
+.primary-button:hover {
+  background: #dc403b;
+  border-color: #dc403b;
+  transform: translateY(-1px);
+}
+
+.site-footer {
+  padding: 30px 0;
+  background: var(--primary-dark);
+  color: #ffffff;
+}
+
+.site-footer > .container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+}
+
+.site-footer p {
+  margin: 0;
+  color: #d0d9e5;
+  font-size: 0.85rem;
+}
+
+@media (max-width: 1100px) {
+  .site-header > .container {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    padding-block: 18px;
+  }
+
+  .main-navigation {
+    order: 3;
+    width: 100%;
+    justify-content: center;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 600px) {
+  .site-header > .container {
+    gap: 18px;
+  }
+
+  .brand-description {
+    max-width: 220px;
+    line-height: 1.4;
+  }
+
+  .main-navigation {
+    justify-content: flex-start;
+    gap: 20px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+  }
+
+  .main-navigation a {
+    white-space: nowrap;
+  }
+
+  .header-actions {
+    gap: 12px;
+  }
+
+  .apply-button {
+    min-height: 40px;
+    padding-inline: 14px;
+  }
+
+  .site-footer > .container {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+}

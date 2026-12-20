@@ -1,0 +1,22 @@
+.public-layout {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+.public-layout > main {
+  flex: 1;
+  width: 100%;
+}
+
+.home-page {
+  width: 100%;
+}
+
+section {
+  width: 100%;
+}
+
+.container {
+  margin-inline: auto;
+}
