@@ -7,31 +7,32 @@ function HomePage() {
     <div className="home-page">
       <section className="hero-section">
         <div className="container hero-content">
-          <span className="hero-label">
-            JKUAT SOUTH SUDANESE AND SUDANESE STUDENTS ASSOCIATION AT JKUAT
-            AND PAUSTI
-          </span>
+          <div className="hero-copy">
+            <span className="hero-label">
+              JKUAT & PAUSTI
+            </span>
 
-          <h1>
-            United in diversity.
-            <br />
-            <span>Stronger together.</span>
-          </h1>
+            <h1>
+              United in diversity.
+              <br />
+              <span>Stronger together.</span>
+            </h1>
 
-          <p className="hero-description">
-            A community of South Sudanese and Sudanese students and scholars
-            at JKUAT and PAUSTI, committed to academic excellence, cultural
-            identity, leadership and meaningful impact.
-          </p>
+            <p className="hero-description">
+              A community of South Sudanese and Sudanese students and scholars
+              at JKUAT and PAUSTI, committed to academic excellence, cultural
+              identity, leadership and meaningful impact.
+            </p>
 
-          <div className="hero-actions">
-            <Link to="/apply" className="primary-button">
-              Become a Member
-            </Link>
+            <div className="hero-actions">
+              <Link to="/apply" className="primary-button">
+                Become a Member
+              </Link>
 
-            <Link to="/about" className="secondary-button">
-              Discover Our Association
-            </Link>
+              <Link to="/about" className="secondary-button">
+                Discover Our Association
+              </Link>
+            </div>
           </div>
         </div>
       </section>

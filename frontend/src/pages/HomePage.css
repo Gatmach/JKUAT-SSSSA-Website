@@ -1,10 +1,18 @@
 
+/* ============================================================
+   HERO SECTION
+============================================================ */
+
 .hero-section {
   position: relative;
   overflow: hidden;
-  padding: 110px 0 120px;
+  padding: 100px 0 110px;
   background:
-    radial-gradient(circle at 85% 20%, rgba(255, 255, 255, 0.09), transparent 28%),
+    radial-gradient(
+      circle at 85% 20%,
+      rgba(255, 255, 255, 0.09),
+      transparent 28%
+    ),
     linear-gradient(115deg, #102e55 0%, #153d70 65%, #20548a 100%);
   color: #ffffff;
 }
@@ -12,6 +20,14 @@
 .hero-content {
   position: relative;
   z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(300px, 0.8fr);
+  align-items: center;
+  gap: 64px;
+}
+
+.hero-copy {
+  min-width: 0;
 }
 
 .hero-label,
@@ -74,6 +90,22 @@
   background: rgba(255, 255, 255, 0.12);
 }
 
+/* ============================================================
+   HERO LOGO
+============================================================ */
+
+.hero-visual {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+}
+
+/* ============================================================
+   WELCOME SECTION
+============================================================ */
+
 .welcome-section {
   padding: 90px 0;
   background: #ffffff;
@@ -114,65 +146,9 @@
   color: var(--accent);
 }
 
-.home-membership-section {
-  padding: 70px 0;
-  background: var(--surface);
-}
-
-.home-membership-section .container {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 40px;
-}
-
-.home-membership-section h2 {
-  margin-bottom: 12px;
-}
-
-.home-membership-section p {
-  margin-bottom: 0;
-}
-
-.home-membership-section .primary-button {
-  flex-shrink: 0;
-}
-
-@media (max-width: 700px) {
-  .hero-section {
-    padding: 80px 0 90px;
-  }
-
-  .hero-description {
-    font-size: 1rem;
-  }
-
-  .welcome-section {
-    padding: 68px 0;
-  }
-
-  .home-membership-section {
-    padding: 60px 0;
-  }
-
-  .home-membership-section .container {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 24px;
-  }
-}
-
-@media (max-width: 480px) {
-  .hero-actions {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .hero-actions a {
-    width: 100%;
-  }
-}
-
+/* ============================================================
+   COMMUNITY HIGHLIGHTS
+============================================================ */
 
 .highlights-section {
   padding: 90px 0;
@@ -241,17 +217,87 @@
   line-height: 1.8;
 }
 
-@media (max-width: 900px) {
+/* ============================================================
+   MEMBERSHIP SECTION
+============================================================ */
+
+.home-membership-section {
+  padding: 70px 0;
+  background: var(--surface);
+}
+
+.home-membership-section .container {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 40px;
+}
+
+.home-membership-section h2 {
+  margin-bottom: 12px;
+}
+
+.home-membership-section p {
+  margin-bottom: 0;
+}
+
+.home-membership-section .primary-button {
+  flex-shrink: 0;
+}
+
+/* ============================================================
+   RESPONSIVE DESIGN
+============================================================ */
+
+@media (max-width: 1000px) {
+  .hero-content {
+    grid-template-columns: minmax(0, 1fr) minmax(240px, 0.8fr);
+    gap: 36px;
+  }    
   .highlights-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 600px) {
+@media (max-width: 700px) {
+  .hero-section {
+    padding: 75px 0 80px;
+  }
+
+  .hero-content {
+    grid-template-columns: 1fr;
+    gap: 48px;
+  }
+
+  .hero-section h1 {
+    font-size: clamp(2.6rem, 10vw, 4rem);
+  }
+
+  .hero-description {
+    font-size: 1rem;
+  }
+
+  .hero-logo-card {
+    max-width: 340px;
+  }
+
+  .welcome-section,
   .highlights-section {
     padding: 68px 0;
   }
 
+  .home-membership-section {
+    padding: 60px 0;
+  }
+
+  .home-membership-section .container {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 24px;
+  }
+}
+
+@media (max-width: 600px) {
   .highlights-grid {
     grid-template-columns: 1fr;
     gap: 16px;
@@ -264,5 +310,24 @@
 
   .highlight-number {
     margin-bottom: 20px;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero-actions {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .hero-actions a {
+    width: 100%;
+  }
+
+  .hero-logo-card {
+    padding: 24px;
+  }
+
+  .hero-logo {
+    max-width: 230px;
   }
 }
