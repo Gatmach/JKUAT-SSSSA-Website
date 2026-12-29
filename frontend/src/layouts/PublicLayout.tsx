@@ -293,13 +293,110 @@ function PublicLayout() {
       </main>
 
       <footer className="site-footer">
-        <div className="container">
-          <p>
-            © {new Date().getFullYear()} JKUAT South Sudanese and Sudanese
-            Students Association at JKUAT and PAUSTI.
-          </p>
+        <div className="footer-main">
+          <div className="container footer-grid">
+            {/* Association identity */}
+            <div className="footer-brand">
+              <Link
+                to="/"
+                className="footer-logo-link"
+                aria-label="JKUAT-SSSSA home"
+              >
+                <img
+                  src="/images/jkuat-ssssa_logo.jpg"
+                  alt="JKUAT-SSSSA"
+                  className="footer-logo"
+                />
+              </Link>
 
-          <p>Technology with purpose. Solutions with impact.</p>
+              <h2>
+                JKUAT South Sudanese and Sudanese Students Association
+              </h2>
+
+              <p>
+                Bringing students together through culture, leadership,
+                academic development and a shared sense of community.
+              </p>
+
+              <span className="footer-tagline">
+                United in diversity. Stronger together.
+              </span>
+
+              <div className="footer-social">
+              <h3>Follow Our Community</h3>
+
+              <div className="footer-social-links">
+                <a href="#" aria-label="Facebook" title="Facebook">
+                  <i className="fa-brands fa-facebook-f" aria-hidden="true" />
+                </a>
+
+                <a href="#" aria-label="LinkedIn" title="LinkedIn">
+                  <i className="fa-brands fa-linkedin-in" aria-hidden="true" />
+                </a>
+
+                <a href="#" aria-label="Instagram" title="Instagram">
+                  <i className="fa-brands fa-instagram" aria-hidden="true" />
+                </a>
+
+                <a href="#" aria-label="X (Twitter)" title="X (Twitter)">
+                  <i className="fa-brands fa-x-twitter" aria-hidden="true" />
+                </a>
+              </div>
+            </div>
+            </div>
+
+            {/* Explore */}
+            <div className="footer-column">
+              <h3>Explore</h3>
+              <ul>
+                <li><Link to="/">Home</Link></li>
+                <li><Link to="/about">About Us</Link></li>
+                <li><Link to="/events">Events</Link></li>
+                <li><Link to="/news">News</Link></li>
+                <li><Link to="/gallery">Gallery</Link></li>
+              </ul>
+            </div>
+
+            {/* Community */}
+            <div className="footer-column">
+              <h3>Our Community</h3>
+              <ul>
+                <li><Link to="/membership">Membership</Link></li>
+                <li><Link to="/leadership">Leadership</Link></li>
+                <li><Link to="/opportunities">Opportunities</Link></li>
+                <li><Link to="/contact">Contact Us</Link></li>
+              </ul>
+            </div>
+
+            {/* Call to action */}
+            <div className="footer-cta">
+              <span className="footer-eyebrow">BE PART OF SOMETHING</span>
+              <h3>Find your community. Make your impact.</h3>
+              <p>
+                Connect, participate and grow with the South Sudanese and
+                Sudanese student community at JKUAT and PAUSTI.
+              </p>
+
+              <Link to="/apply" className="footer-join-button">
+                Join Our Community
+                <span aria-hidden="true">→</span>
+              </Link>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer bottom bar */}
+        <div className="footer-bottom">
+          <div className="container footer-bottom-content">
+            <p>
+              © {new Date().getFullYear()} JKUAT-SSSSA.
+              All rights reserved.
+            </p>
+
+            <p className="footer-bottom-motto">
+              Technology with purpose. Solutions with impact.
+            </p>
+          </div>
         </div>
       </footer>
     </div>
